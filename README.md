@@ -12,7 +12,7 @@ TorchParity generates small PyTorch programs, runs each one with and without `to
 | Feature | Description |
 |---|---|
 | 🧪 Generators | Random tensor programs and Python programs |
-| ⚖️ Float64 check | A compiled result counts as wrong only when its error against float64 is over three times the uncompiled error |
+| ⚖️ Float64 Reference | A compiled result counts as wrong only when its error against float64 is over three times the uncompiled error |
 | 🔍 Comparison | Outputs, gradients, inputs changed in place, aliases, and Python state |
 | ✂️ Shrinking | Each finding cut down to a few lines with fixed inputs |
 | 🧭 Triage | The compiler stage behind each finding, rerun on the other device and other PyTorch builds |
