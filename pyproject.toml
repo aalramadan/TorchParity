@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "torchparity"
 version = "0.1.0"
-description = "Differential testing of torch.compile against eager PyTorch for silent wrong results"
+description = "Finds the PyTorch programs whose results change under torch.compile"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]

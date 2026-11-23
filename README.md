@@ -1,26 +1,22 @@
-<div align="center">
-
 # TorchParity
-
-**Find the programs where `torch.compile` returns different results from eager PyTorch.**
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
 [![License GPL v3](https://img.shields.io/badge/license-GPL%20v3-blue)](LICENSE)
 
-</div>
+Find the PyTorch programs whose results change under `torch.compile`.
 
-TorchParity generates small PyTorch programs, runs each one eagerly and under `torch.compile`, and reports every output, gradient, input mutation, or Python value that differs. A float64 run of the same program decides whether a numeric difference counts as a bug. Each finding shrinks to a short script that runs on its own.
+TorchParity generates small PyTorch programs, runs each one with and without `torch.compile`, and reports every output, gradient, input mutation, or Python value that differs. A float64 run of the same program decides whether a numeric difference counts as a bug. Each finding shrinks to a short script that runs on its own.
 
 ## ✨ Highlights
 
 | Feature | Description |
 |---|---|
-| 🧪 Two program generators | Tensor programs with views, in-place operations, `out=`, scatters, aliased and strided inputs, empty and 5-D tensors, and resized second calls, and Python programs that mix built-ins, containers, classes, exceptions, closures, and state across calls with a tensor |
-| ⚖️ Float64 judge | A compiled value counts as wrong only when its error against float64 exceeds three times the eager error, the rule of PyTorch's own accuracy checks |
-| 🔍 Beyond outputs | Inputs changed in place, gradients, the aliases between outputs and inputs, and the Python state that the program changes |
-| ✂️ Reduction | Each finding shrinks to a few statements, with its random inputs replaced by literal values |
-| 🧭 Triage | The first backend that shows the difference (Dynamo, AOTAutograd, decompositions, or Inductor), the other device, and other PyTorch builds |
-| ✅ Known bugs | 20 programs from fixed PyTorch issues, of which TorchParity flags 17 on the release before their fix |
+| 🧪 Generators | Random tensor programs and Python programs |
+| ⚖️ Float64 check | A compiled result counts as wrong only when its error against float64 is over three times the uncompiled error |
+| 🔍 Comparison | Outputs, gradients, inputs changed in place, aliases, and Python state |
+| ✂️ Shrinking | Each finding cut down to a few lines with fixed inputs |
+| 🧭 Triage | The compiler stage behind each finding, rerun on the other device and other PyTorch builds |
+| ✅ Known bugs | 17 of 20 fixed PyTorch bugs flagged on the release before their fix |
 
 ## 📦 Installation
 
@@ -99,12 +95,12 @@ Of the three that TorchParity misses, one differs by a single unit in the last p
 
 | Command | What it does |
 |---|---|
-| `fuzz` | Generates and checks programs of one family for a number of minutes and saves each finding |
-| `check` | Checks one program file under the chosen configurations |
-| `reduce` | Shrinks each finding of a run to a short program and writes a standalone script beside it |
-| `groups` | Lists the reduced findings of a run by configuration, kind of difference, and the calls of the reduced program |
-| `triage` | Repeats the first finding of each group, finds the first backend that shows it, and reruns it on other builds |
-| `validate` | Checks the programs of fixed PyTorch issues under the installed PyTorch |
+| `fuzz` | Generates and checks programs for a set time and saves each finding |
+| `check` | Checks one program file |
+| `reduce` | Shrinks each finding of a run to a short script |
+| `groups` | Groups the shrunk findings of a run |
+| `triage` | Finds the compiler stage behind each group and reruns it on other builds |
+| `validate` | Checks the programs of fixed PyTorch bugs |
 | `summary` | Counts the outcomes of a run |
 
 ## ⚙️ How It Works
@@ -115,15 +111,15 @@ Every step is static and runs on the local machine.
 2. `fuzz.py` hands out the seeds of a campaign, continues an earlier run in the same folder, and saves each finding, error, and crash.
 3. `pool.py` runs the checks in worker processes with a timeout and restarts a worker after a crash, a CUDA error, or a large memory footprint.
 4. `worker.py` generates or loads the program of a job and checks that program.
-5. `generators/tensor_programs.py` grows a tensor program statement by statement and keeps a statement only if it runs eagerly on the CPU in every call of the program.
+5. `generators/tensor_programs.py` grows a tensor program statement by statement and keeps a statement only if it runs without compilation on the CPU in every call of the program.
 6. `generators/python_semantics.py` grows a function over Python values and a tensor, with a scenario that changes state between calls.
 7. `program.py` loads a program as a fresh module for each run and picks the function or the model to compile.
 8. `tensors.py` draws the inputs from a fixed seed and copies each observed value.
 9. `configs.py` defines the configurations of `torch.compile`.
-10. `reference.py` records the casts and the random draws of the eager run and runs the program in float64 with the same casts.
-11. `execute.py` runs a program eagerly twice, in float64, and under each configuration.
+10. `reference.py` records the casts and the random draws of the uncompiled run and runs the program in float64 with the same casts.
+11. `execute.py` runs a program twice without compilation, once in float64, and once under each configuration.
 12. `observe.py` flattens each run into paths and values.
-13. `compare.py` judges each compiled value against the eager and float64 values.
+13. `compare.py` judges each compiled value against the uncompiled and float64 values.
 14. `reduce.py` shrinks a finding to a few statements with literal inputs.
 15. `findings.py` reduces and groups the findings of a run.
 16. `triage.py` repeats a group, finds the first backend that shows it, and reruns it on the other device and other builds.
