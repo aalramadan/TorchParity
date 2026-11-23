@@ -16,7 +16,7 @@ TorchParity generates small PyTorch programs, runs each one with and without `to
 | 🔍 Comparison | Outputs, gradients, inputs changed in place, aliases, and Python state |
 | ✂️ Shrinking | Each finding cut down to a few lines with fixed inputs |
 | 🧭 Triage | The compiler stage behind each finding, rerun on the other device and other PyTorch builds |
-| ✅ Known bugs | 17 of 20 fixed PyTorch bugs flagged on the release before their fix |
+| ✅ Validation | 17 of 20 fixed PyTorch bugs flagged on the release before their fix |
 
 ## 📦 Installation
 
@@ -79,7 +79,7 @@ mismatch on cpu in 2.6 s
 
 The path `[0]['out'][1]` names the second output of the first call. A program can also define `scenario(f, T)` to call the function several times and change Python state between the calls.
 
-## ✅ Known Bugs
+## ✅ Validation
 
 `torchparity validate` checks the programs of 20 silent wrong-result issues that PyTorch fixed between August and November 2026. Each program follows the reproducer of its issue.
 
