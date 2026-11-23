@@ -1,0 +1,453 @@
+import pytest
+import torch
+
+from torchparity.configs import CONFIGS, Config, resolve
+from torchparity.execute import check_program, run_program
+from torchparity.program import Program
+
+VIEWS = """
+import torch
+
+def fn(x, y):
+    a = x.t()
+    a.mul_(2)
+    return (a + y).sum(0), a
+
+def inputs(T):
+    return T.randn(4, 4), T.randn(4)
+"""
+
+GRAD = """
+import torch
+
+def fn(x, w):
+    return torch.tanh(x @ w).sum(0)
+
+def inputs(T):
+    return T.randn(3, 4, requires_grad=True), T.randn(4, 2, requires_grad=True)
+"""
+
+STATE = """
+import torch
+
+SCALE = 2
+
+def fn(x):
+    return x * SCALE
+
+def scenario(f, T):
+    global SCALE
+    x = T.randn(3)
+    first = T.snap(f(x))
+    SCALE = 5
+    return [first, T.snap(f(x))]
+"""
+
+
+def scaled_backend(gm, example_inputs):
+    def run(*args):
+        outs = gm(*args)
+        return [o * 1.5 if isinstance(o, torch.Tensor) and o.is_floating_point() else o for o in outs]
+
+    return run
+
+
+STALE = {}
+
+
+def stale_backend(gm, example_inputs):
+    def run(*args):
+        if "out" not in STALE:
+            STALE["out"] = gm(*args)
+        return STALE["out"]
+
+    return run
+
+
+def test_correct_backend_finds_nothing():
+    for source in (VIEWS, GRAD, STATE):
+        verdict = check_program(Program(source), "cpu", resolve(["eager", "aot_eager"], "cpu"))
+        assert verdict.status == "ok", verdict.findings
+
+
+def test_wrong_values_are_flagged_with_their_path():
+    verdict = check_program(Program(VIEWS), "cpu", [Config("scaled", backend=scaled_backend)])
+    assert verdict.status == "mismatch"
+    paths = [m["path"] for f in verdict.findings for m in f["mismatches"]]
+    assert "[0]['out'][0]" in paths
+
+
+def test_wrong_gradients_are_flagged():
+    verdict = check_program(Program(GRAD), "cpu", [Config("scaled", backend=scaled_backend)])
+    kinds = {m["path"].split("]")[1] for f in verdict.findings for m in f["mismatches"]}
+    assert "['grads'" in kinds
+
+
+def test_stale_results_across_calls_are_flagged():
+    STALE.clear()
+    verdict = check_program(Program(STATE), "cpu", [Config("stale", backend=stale_backend)])
+    assert verdict.status == "mismatch"
+
+
+def test_program_that_raises_eagerly_is_invalid():
+    source = "import torch\n\ndef fn(x):\n    return x @ x\n\ndef inputs(T):\n    return T.randn(2, 3)\n"
+    assert check_program(Program(source), "cpu", resolve(["eager"], "cpu")).status == "invalid"
+
+
+def test_reference_run_uses_float64():
+    run = run_program(Program(VIEWS), "cpu", reference=True)
+    assert run.leaves is not None
+    tensors = [leaf.value.tensor for leaf in run.leaves if leaf.kind == "tensor"]
+    assert tensors and all(t.dtype == torch.float64 for t in tensors)
+
+
+def test_configurations_follow_their_device():
+    names = ["inductor", "inductor-cudagraphs", "inductor-cpp-wrapper"]
+    assert [c.name for c in resolve(names, "cpu")] == ["inductor", "inductor-cpp-wrapper"]
+    assert [c.name for c in resolve(names, "cuda")] == ["inductor", "inductor-cudagraphs"]
+    assert "inductor-dynamic" in CONFIGS
+
+
+CAST = """
+import torch
+
+def fn(x):
+    y = x.to(torch.float32)
+    y = y - y.mean()
+    return (y * y.sin()).sum() - (y * y.sin()).flip(0).cumsum(0)[-1]
+
+def inputs(T):
+    return (T.randn(65536) * 1e3,)
+"""
+
+CREATED = """
+import torch
+
+def fn(x):
+    return x @ torch.ones(4, 2)
+
+def inputs(T):
+    return (T.randn(3, 4),)
+"""
+
+ROUND_TRIP = """
+import torch
+
+def fn(x):
+    return x.to(torch.bfloat16).to(torch.float32) * 3
+
+def inputs(T):
+    return (T.randn(256),)
+"""
+
+RANDOM = """
+import torch
+
+def fn(x):
+    return x * torch.rand_like(x)
+
+def inputs(T):
+    return (T.randn(64),)
+"""
+
+NON_LEAF_GRAD = """
+import torch
+
+GRAD = True
+
+def fn(a0):
+    return a0.sin() * 2
+
+def inputs(T):
+    return (T.randn(2, 3, 4, 4, requires_grad=True){layout},)
+"""
+
+MODEL = """
+import torch
+
+class Model(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.linear = torch.nn.Linear(4, 2)
+
+    def forward(self, x):
+        return self.linear(x)
+
+def inputs(T):
+    return (T.randn(3, 4),)
+"""
+
+CLOCK = """
+import time
+
+def fn(x):
+    return x + 1, time.perf_counter_ns()
+
+def inputs(T):
+    return (T.randn(2),)
+"""
+
+CALLS = """
+import torch
+
+CALLS = 3
+
+def fn(x):
+    x.add_(1)
+    return x * 2
+
+def inputs(T):
+    return (T.randn(4),)
+"""
+
+SHAPES = """
+import torch
+
+VARIANTS = ("longer",)
+
+def fn(x):
+    return x.cumsum(0)
+
+def inputs(T):
+    return (T.randn(4),)
+
+def longer(T):
+    return (T.randn(6),)
+"""
+
+VIEW_OUT = """
+import torch
+
+def fn(x):
+    return x[:2]
+
+def inputs(T):
+    return (T.randn(4),)
+"""
+
+
+def _dropping_casts(gm, dtype):
+    for node in list(gm.graph.nodes):
+        if node.op == "call_method" and node.target == "to" and any(a is dtype for a in node.args):
+            node.replace_all_uses_with(node.args[0])
+            gm.graph.erase_node(node)
+    gm.recompile()
+    return gm
+
+
+def float64_backend(gm, example_inputs):
+    gm = _dropping_casts(gm, torch.float32)
+
+    def run(*args):
+        outs = gm(*[a.double() if isinstance(a, torch.Tensor) and a.is_floating_point() else a for a in args])
+        return [o.float() if isinstance(o, torch.Tensor) and o.is_floating_point() else o for o in outs]
+
+    return run
+
+
+def bfloat16_dropping_backend(gm, example_inputs):
+    return _dropping_casts(gm, torch.bfloat16)
+
+
+class _ScaleGrad(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, t):
+        return t.clone()
+
+    @staticmethod
+    def backward(ctx, *grads):
+        return grads[0] * 1.5
+
+
+def grad_scaled_backend(gm, example_inputs):
+    def run(*args):
+        return [_ScaleGrad.apply(o) if isinstance(o, torch.Tensor) and o.requires_grad else o for o in gm(*args)]
+
+    return run
+
+
+GRAD_MODES = []
+
+
+def grad_mode_backend(gm, example_inputs):
+    GRAD_MODES.append(torch.is_grad_enabled())
+    return gm
+
+
+def failing_backend(gm, example_inputs):
+    raise RuntimeError("backend failed")
+
+
+def cloning_backend(gm, example_inputs):
+    def run(*args):
+        return [o.clone() if isinstance(o, torch.Tensor) else o for o in gm(*args)]
+
+    return run
+
+
+def _paths(verdict):
+    return [m["path"] for f in verdict.findings for m in f.get("mismatches", [])]
+
+
+@pytest.mark.parametrize("source", [CAST, CREATED])
+def test_reference_run_of_casts_and_created_tensors_uses_float64(source):
+    eager = run_program(Program(source), "cpu")
+    run = run_program(Program(source), "cpu", reference=True, casts=eager.casts)
+    assert run.leaves is not None, run.error
+    tensors = [leaf.value.tensor for leaf in run.leaves if leaf.kind == "tensor"]
+    assert tensors and all(t.dtype == torch.float64 for t in tensors)
+
+
+def test_compile_more_accurate_than_eager_passes_despite_a_float32_cast():
+    verdict = check_program(Program(CAST), "cpu", [Config("float64", backend=float64_backend)])
+    assert verdict.status == "ok", verdict.findings
+
+
+def test_dropped_bfloat16_round_trip_is_flagged():
+    verdict = check_program(Program(ROUND_TRIP), "cpu", [Config("dropped", backend=bfloat16_dropping_backend)])
+    assert verdict.status == "mismatch"
+    assert "[0]['out']" in _paths(verdict)
+
+
+def test_eager_run_notes_random_draws_inside_fn():
+    assert run_program(Program(RANDOM), "cpu").random_draws
+    assert not run_program(Program(VIEWS), "cpu").random_draws
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_eager_run_notes_random_draws_on_the_gpu():
+    assert run_program(Program(RANDOM), "cuda").random_draws
+    assert not run_program(Program(VIEWS), "cuda").random_draws
+
+
+def test_random_programs_are_judged_without_float64():
+    verdict = check_program(Program(RANDOM), "cpu", [Config("scaled", backend=scaled_backend)])
+    assert verdict.status == "mismatch"
+    details = [m["detail"] for f in verdict.findings for m in f["mismatches"]]
+    assert any("no float64 reference" in d for d in details)
+
+
+@pytest.mark.parametrize("layout", ["", ".transpose(2, 3)", ".contiguous(memory_format=torch.channels_last)"])
+def test_wrong_gradients_of_non_leaf_inputs_are_flagged(layout):
+    source = NON_LEAF_GRAD.replace("{layout}", layout)
+    verdict = check_program(Program(source), "cpu", [Config("scaled", backend=grad_scaled_backend)])
+    assert verdict.status == "mismatch"
+    assert any("['grads']" in p for p in _paths(verdict))
+
+
+def test_inference_configurations_compile_and_compare_without_grad():
+    GRAD_MODES.clear()
+    config = Config("inference", backend=grad_mode_backend, inference=True)
+    verdict = check_program(Program(MODEL), "cpu", [config, Config("eager", backend="eager")])
+    assert verdict.status == "ok", verdict.findings
+    assert GRAD_MODES == [False]
+
+
+def test_program_that_differs_between_eager_runs_is_nondeterministic():
+    assert check_program(Program(CLOCK), "cpu", resolve(["eager"], "cpu")).status == "nondeterministic"
+
+
+def test_compile_failure_gives_the_error_status():
+    verdict = check_program(Program(VIEWS), "cpu", [Config("failing", backend=failing_backend)])
+    assert verdict.status == "error"
+    assert verdict.findings[0]["kind"] == "error"
+    assert "backend failed" in verdict.findings[0]["error"]
+
+
+def test_each_of_several_calls_is_observed():
+    run = run_program(Program(CALLS), "cpu")
+    assert run.leaves is not None
+    assert any(leaf.path.startswith("[2]['out']") for leaf in run.leaves)
+    STALE.clear()
+    verdict = check_program(Program(CALLS), "cpu", [Config("stale", backend=stale_backend)])
+    assert any(p.startswith("[1]") for p in _paths(verdict))
+
+
+def test_input_variants_are_called_and_compared():
+    STALE.clear()
+    verdict = check_program(Program(SHAPES), "cpu", [Config("stale", backend=stale_backend)])
+    assert verdict.status == "mismatch"
+    assert any(p.startswith("[1]['out']") for p in _paths(verdict))
+
+
+def test_lost_alias_between_output_and_input_is_flagged():
+    assert check_program(Program(VIEW_OUT), "cpu", resolve(["eager"], "cpu")).status == "ok"
+    verdict = check_program(Program(VIEW_OUT), "cpu", [Config("cloning", backend=cloning_backend)])
+    assert any("['probe']" in p for p in _paths(verdict))
+
+
+GRAD_VIEW = """
+import torch
+
+def fn(a0):
+    return (a0[:2] * 1, a0[1:])
+
+def inputs(T):
+    return (T.randn(3, requires_grad=True),)
+"""
+
+
+def test_inference_configurations_check_programs_that_return_views_of_grad_inputs():
+    GRAD_MODES.clear()
+    config = Config("inference", backend=grad_mode_backend, inference=True)
+    verdict = check_program(Program(GRAD_VIEW), "cpu", [config])
+    assert verdict.status == "ok", verdict.findings
+    assert GRAD_MODES == [False]
+
+
+UPCAST_THEN_WRITE = """
+import torch
+
+def fn(x):
+    v = x.to(torch.float32)
+    v.mul_(2)
+    return v + x.to(torch.float32)
+
+def inputs(T):
+    return (T.randn(64, dtype=torch.bfloat16),)
+"""
+
+DTYPE_BRANCH = """
+import torch
+
+def fn(x):
+    if x.dtype == torch.float32:
+        x = x.float()
+    return x * 3
+
+def inputs(T):
+    return (T.randn(8),)
+"""
+
+
+def test_wrong_outputs_after_an_upcast_of_a_low_precision_input_are_flagged():
+    verdict = check_program(Program(UPCAST_THEN_WRITE), "cpu", [Config("scaled", backend=scaled_backend)])
+    assert verdict.status == "mismatch"
+
+
+def test_float64_run_that_takes_another_branch_than_eager_is_not_used():
+    eager = run_program(Program(DTYPE_BRANCH), "cpu")
+    assert run_program(Program(DTYPE_BRANCH), "cpu", reference=True, casts=eager.casts).leaves is None
+    verdict = check_program(Program(DTYPE_BRANCH), "cpu", [Config("scaled", backend=scaled_backend)])
+    details = [m["detail"] for f in verdict.findings for m in f["mismatches"]]
+    assert any("no float64 reference" in d for d in details)
+
+
+SCENARIO_BACKWARD = """
+import torch
+
+def fn(x):
+    return x * 2
+
+def scenario(f, T):
+    x = T.randn(3, requires_grad=True)
+    f(x).sum().backward()
+    return [T.snap(x.grad)]
+"""
+
+
+def test_inference_configuration_that_eager_cannot_run_without_grad_is_reported_as_skipped():
+    verdict = check_program(Program(SCENARIO_BACKWARD), "cpu", [Config("inference", backend="eager", inference=True)])
+    assert verdict.status == "ok"
+    skipped = verdict.to_dict()["skipped"]
+    assert skipped[0]["config"] == "inference" and "grad" in skipped[0]["reason"]

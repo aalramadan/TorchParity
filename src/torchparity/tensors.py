@@ -1,0 +1,177 @@
+import copy
+import math
+from typing import Any
+
+import torch
+
+SPECIAL_VALUES = (0.0, -0.0, 1.0, -1.0, 0.5, -2.5, math.inf, -math.inf, math.nan, 1e4, -3e3)
+
+
+class TensorFactory:
+    """Creates the input tensors of a program from the global CPU generator.
+
+    Every run of a program draws the same values. A run of the float64 reference
+    receives each floating tensor converted to float64 after its values are drawn
+    in the requested dtype, therefore the reference starts from identical numbers.
+    """
+
+    def __init__(self, device: str = "cpu", reference: bool = False):
+        self.device = device
+        self.reference = reference
+
+    def dtype(self, dtype: torch.dtype) -> torch.dtype:
+        """Return the dtype that this run uses in place of the requested dtype."""
+        if not self.reference:
+            return dtype
+        if dtype.is_complex:
+            return torch.complex128
+        if dtype.is_floating_point:
+            return torch.float64
+        return dtype
+
+    def place(self, tensor: torch.Tensor, requires_grad: bool = False) -> torch.Tensor:
+        """Move a CPU tensor to the run's device and dtype."""
+        tensor = tensor.to(device=self.device, dtype=self.dtype(tensor.dtype))
+        if requires_grad:
+            tensor.requires_grad_()
+        return tensor
+
+    def randn(self, *shape: int, dtype: torch.dtype = torch.float32, requires_grad: bool = False):
+        """Return normal values in the requested dtype."""
+        if dtype.is_complex:
+            base = torch.randn(shape, dtype=torch.complex64)
+        else:
+            base = torch.randn(shape)
+        return self.place(base.to(dtype), requires_grad)
+
+    def rand(self, *shape: int, dtype: torch.dtype = torch.float32, requires_grad: bool = False):
+        """Return uniform values in [0, 1) in the requested dtype."""
+        return self.place(torch.rand(shape).to(dtype), requires_grad)
+
+    def randint(self, low: int, high: int, *shape: int, dtype: torch.dtype = torch.int64):
+        """Return integers in [low, high) in the requested dtype."""
+        return self.place(torch.randint(low, high, shape).to(dtype))
+
+    def perm(self, n: int, dtype: torch.dtype = torch.int64):
+        """Return a random permutation of range(n), the indices of a write without duplicates."""
+        return self.place(torch.randperm(n).to(dtype))
+
+    def mask(self, *shape: int, p: float = 0.5):
+        """Return a boolean tensor that is True with probability p."""
+        return self.place(torch.rand(shape) < p)
+
+    def special(self, *shape: int, dtype: torch.dtype = torch.float32, p: float = 0.4, requires_grad: bool = False):
+        """Return normal values mixed with zeros of both signs, infinities, NaN, and extremes."""
+        values = torch.tensor(SPECIAL_VALUES, dtype=torch.float64)
+        picks = values[torch.randint(0, len(SPECIAL_VALUES), shape)]
+        chosen = torch.rand(shape) < p
+        base = torch.where(chosen, picks, torch.randn(shape).double())
+        return self.place(base.to(dtype), requires_grad)
+
+    def tensor(self, data, dtype: torch.dtype = torch.float32, requires_grad: bool = False):
+        """Return a tensor with the given literal values."""
+        return self.place(torch.tensor(data, dtype=dtype), requires_grad)
+
+    def like(self, tensor: torch.Tensor):
+        """Return normal values with the shape and dtype of a tensor, for gradients."""
+        base = torch.randn(tuple(tensor.shape), dtype=torch.float64)
+        # Values on the bfloat16 and float16 grids cast exactly to every dtype, float64 included.
+        base = base.to(torch.bfloat16).to(torch.float16)
+        return base.to(device=tensor.device, dtype=tensor.dtype)
+
+    def snap(self, value):
+        """Copy a value at this point of the scenario, tensors detached and cloned."""
+        return snapshot(value)
+
+
+def snapshot(value, _active: frozenset = frozenset()):
+    """Copy a nested value, with every tensor detached, cloned, and moved to the CPU."""
+    if isinstance(value, torch.Tensor):
+        copy_ = value.detach().clone().cpu()
+        copy_.requires_grad_(False)
+        type_name = "Tensor" if type(value) is torch.nn.Parameter else type(value).__name__
+        return TensorSnapshot(copy_, value.requires_grad, type_name)
+    if isinstance(
+        value,
+        (int, float, complex, str, bytes, bool, type(None), torch.dtype, torch.device, torch.Size, TensorSnapshot),
+    ):
+        return value
+    if id(value) in _active:
+        return "<cycle>"
+    active = _active | {id(value)}
+    if isinstance(value, tuple) and hasattr(value, "_fields"):
+        make: Any = type(value)
+        return make(*(snapshot(v, active) for v in value))
+    if isinstance(value, (list, tuple)):
+        items = [snapshot(v, active) for v in value]
+        try:
+            return type(value)(items)
+        except Exception:
+            return items
+    if type(value) is dict:
+        return {k: snapshot(v, active) for k, v in value.items()}
+    if isinstance(value, dict):
+        return _copy_mapping(value, active)
+    if isinstance(value, (set, frozenset)):
+        return type(value)(value)
+    clone = _copy_object(value, active)
+    if clone is not None:
+        return clone
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return repr(value)
+
+
+def _copy_object(value, active: frozenset):
+    names = slot_names(type(value))
+    attributes = getattr(value, "__dict__", None)
+    if callable(value) or not (isinstance(attributes, dict) or names):
+        return None
+    try:
+        clone = copy.copy(value)
+        if clone is value:
+            return None
+        for name in [*names, *getattr(clone, "__dict__", {})]:
+            if hasattr(clone, name):
+                object.__setattr__(clone, name, snapshot(getattr(clone, name), active))
+        return clone
+    except Exception:
+        return None
+
+
+def slot_names(cls: type) -> list[str]:
+    """Return the slot names of a class and its bases, base classes first."""
+    names: list[str] = []
+    for klass in reversed(cls.__mro__):
+        slots = klass.__dict__.get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else slots:
+            if name.startswith("__") and not name.endswith("__"):
+                name = f"_{klass.__name__.lstrip('_')}{name}"
+            if name not in ("__dict__", "__weakref__") and name not in names:
+                names.append(name)
+    return names
+
+
+def _copy_mapping(value, active: frozenset):
+    try:
+        clone = copy.copy(value)
+        for key in list(clone.keys()):
+            clone[key] = snapshot(clone[key], active)
+        return clone
+    except Exception:
+        return {k: snapshot(v, active) for k, v in value.items()}
+
+
+class TensorSnapshot:
+    """A tensor copied at a point of a scenario, with the facts the comparison needs."""
+
+    __slots__ = ("tensor", "requires_grad", "type_name")
+
+    def __init__(self, tensor: torch.Tensor, requires_grad: bool, type_name: str):
+        self.tensor = tensor
+        self.requires_grad = requires_grad
+        self.type_name = type_name
+
+    def __repr__(self) -> str:
+        return f"TensorSnapshot(shape={tuple(self.tensor.shape)}, dtype={self.tensor.dtype})"

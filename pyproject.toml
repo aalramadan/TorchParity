@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "torchparity"
+version = "0.1.0"
+description = "Differential testing of torch.compile against eager PyTorch for silent wrong results"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Ali Al-Ramadan" }]
+requires-python = ">=3.11"
+dependencies = ["torch>=2.14"]
+
+[project.scripts]
+torchparity = "torchparity.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"torchparity" = ["known/*.py"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "D101", "D102", "D103"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
+"src/torchparity/known/*" = ["D", "E501"]
+"examples/*" = ["D"]
+
+[tool.pyright]
+include = ["src", "tests"]
+extraPaths = ["src"]
+pythonVersion = "3.11"
