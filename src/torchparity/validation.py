@@ -8,10 +8,10 @@ from torchparity.configs import resolve
 from torchparity.execute import check_program
 from torchparity.program import Program
 
-KNOWN = Path(__file__).parent / "known"
+FIXED_ISSUES = Path(__file__).parent / "fixed_issues"
 
 
-def known_programs(folder: Path = KNOWN) -> list[tuple[Program, dict]]:
+def fixed_issue_programs(folder: Path = FIXED_ISSUES) -> list[tuple[Program, dict]]:
     """Return the programs of fixed PyTorch issues with their facts: issue, title, device, config."""
     out = []
     for path in sorted(folder.glob("issue_*.py")):
@@ -26,10 +26,10 @@ def known_programs(folder: Path = KNOWN) -> list[tuple[Program, dict]]:
     return out
 
 
-def validate(folder: Path = KNOWN, issues: set[int] | None = None) -> dict:
-    """Check every known program under the installed PyTorch and report which ones torchparity flags."""
+def validate(folder: Path = FIXED_ISSUES, issues: set[int] | None = None) -> dict:
+    """Check every program of a fixed issue under the installed PyTorch and report which ones torchparity flags."""
     rows = []
-    for program, facts in known_programs(folder):
+    for program, facts in fixed_issue_programs(folder):
         if issues and facts["issue"] not in issues:
             continue
         device = facts.get("device", "cpu")
@@ -57,7 +57,7 @@ def validate(folder: Path = KNOWN, issues: set[int] | None = None) -> dict:
 
 
 def print_validation(result: dict, out: Path | None = None) -> None:
-    """Print one line per known issue and save the result as JSON when asked."""
+    """Print one line per fixed issue and save the result as JSON when asked."""
     print(f"torch {result['torch']}")
     for row in result["rows"]:
         mark = {True: "flagged", False: "passed", None: "skipped"}[row["flagged"]]

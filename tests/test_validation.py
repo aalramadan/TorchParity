@@ -2,7 +2,7 @@ import torch
 
 from torchparity.program import load_module, unload_module
 from torchparity.tensors import TensorFactory
-from torchparity.validation import known_programs, print_validation, validate
+from torchparity.validation import fixed_issue_programs, print_validation, validate
 
 MISMATCHED = """
 import torch
@@ -38,8 +38,8 @@ def test_summary_counts_only_the_programs_that_ran(capsys):
     assert capsys.readouterr().out.splitlines()[-1] == "1 of 2 flagged, 1 skipped"
 
 
-def test_known_program_inputs_that_require_grad_are_leaves():
-    for program, _ in known_programs():
+def test_fixed_issue_program_inputs_that_require_grad_are_leaves():
+    for program, _ in fixed_issue_programs():
         if "def inputs(" not in program.source:
             continue
         module = load_module(program)

@@ -20,7 +20,7 @@ torchparity = "torchparity.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"torchparity" = ["known/*.py"]
+"torchparity" = ["fixed_issues/*.py"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
@@ -35,7 +35,7 @@ select = ["E", "F", "W", "I", "B", "UP", "D101", "D102", "D103"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D"]
-"src/torchparity/known/*" = ["D", "E501"]
+"src/torchparity/fixed_issues/*" = ["D", "E501"]
 "examples/*" = ["D"]
 
 [tool.pyright]

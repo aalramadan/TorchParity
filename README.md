@@ -26,7 +26,7 @@ cd TorchParity
 pip install .
 ```
 
-TorchParity runs with the installed PyTorch, version 2.14 or later. The known-bug checks below cover 2.14.1, 2.15.0, and a nightly build. The tensor programs run on the GPU when PyTorch has CUDA. Without CUDA, the tensor programs run on the CPU.
+TorchParity runs with the installed PyTorch, version 2.14 or later. The validation below covers 2.14.1, 2.15.0, and a nightly build. The tensor programs run on the GPU when PyTorch has CUDA. Without CUDA, the tensor programs run on the CPU.
 
 ## 🚀 Quick Start
 
@@ -102,29 +102,6 @@ Of the three that TorchParity misses, one differs by a single unit in the last p
 | `triage` | Finds the compiler stage behind each group and reruns it on other builds |
 | `validate` | Checks the programs of fixed PyTorch bugs |
 | `summary` | Counts the outcomes of a run |
-
-## ⚙️ How It Works
-
-Every step is static and runs on the local machine.
-
-1. `cli.py` reads the command and its options.
-2. `fuzz.py` hands out the seeds of a campaign, continues an earlier run in the same folder, and saves each finding, error, and crash.
-3. `pool.py` runs the checks in worker processes with a timeout and restarts a worker after a crash, a CUDA error, or a large memory footprint.
-4. `worker.py` generates or loads the program of a job and checks that program.
-5. `generators/tensor_programs.py` grows a tensor program statement by statement and keeps a statement only if it runs without compilation on the CPU in every call of the program.
-6. `generators/python_semantics.py` grows a function over Python values and a tensor, with a scenario that changes state between calls.
-7. `program.py` loads a program as a fresh module for each run and picks the function or the model to compile.
-8. `tensors.py` draws the inputs from a fixed seed and copies each observed value.
-9. `configs.py` defines the configurations of `torch.compile`.
-10. `reference.py` records the casts and the random draws of the uncompiled run and runs the program in float64 with the same casts.
-11. `execute.py` runs a program twice without compilation, once in float64, and once under each configuration.
-12. `observe.py` flattens each run into paths and values.
-13. `compare.py` judges each compiled value against the uncompiled and float64 values.
-14. `reduce.py` shrinks a finding to a few statements with literal inputs.
-15. `findings.py` reduces and groups the findings of a run.
-16. `triage.py` repeats a group, finds the first backend that shows it, and reruns it on the other device and other builds.
-17. `report.py` writes the standalone script of a reduced finding.
-18. `validation.py` checks the programs of fixed issues in `known/`.
 
 ## 📄 License
 

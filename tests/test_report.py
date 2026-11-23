@@ -12,7 +12,7 @@ from torchparity.execute import check_program, seed_everything
 from torchparity.program import Program, load_module
 from torchparity.report import compile_call, render_repro
 from torchparity.tensors import TensorFactory
-from torchparity.validation import known_programs
+from torchparity.validation import fixed_issue_programs
 
 PROGRAM = """import torch
 
@@ -208,8 +208,8 @@ def test_compile_call_names_only_the_settings_that_differ():
     assert "backend='aot_eager'" in compile_call(CONFIGS["aot_eager"])
 
 
-def test_known_programs_name_their_issue_device_and_configuration():
-    programs = known_programs()
+def test_fixed_issue_programs_name_their_issue_device_and_configuration():
+    programs = fixed_issue_programs()
     assert len(programs) == 20
     for _, facts in programs:
         assert isinstance(facts["issue"], int) and facts["device"] in ("cpu", "cuda")
