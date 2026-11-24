@@ -212,6 +212,11 @@ def test_leaf_type_of_a_tensor_difference_is_its_dtype():
     assert leaf_type({"kind": "value", "detail": "RMSE against float64"}) == "tensor"
 
 
+def test_leaf_type_reads_the_value_types_of_old_and_new_labels():
+    for label in ("eager", "uncompiled"):
+        assert leaf_type({"kind": "python", "detail": f"{label} 1, compiled 2.5"}) == "int/float"
+
+
 def test_target_of_a_verdict_without_dtypes_keeps_matching_new_checks():
     old = {
         "device": "cpu",

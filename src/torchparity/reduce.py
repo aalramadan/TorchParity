@@ -62,7 +62,7 @@ def path_section(path: str) -> str:
 
 def leaf_type(mismatch: dict) -> str:
     """Return the types of the eager and compiled values of a mismatch, or the dtype of a tensor difference."""
-    found = re.fullmatch(r"eager (.*), compiled (.*)", mismatch.get("detail", ""), re.DOTALL)
+    found = re.fullmatch(r"(?:eager|uncompiled) (.*), compiled (.*)", mismatch.get("detail", ""), re.DOTALL)
     if mismatch["kind"] in ("python", "type", "dtype") and found:
         return "/".join(_value_type(text) for text in found.groups())
     return (mismatch.get("dtype") or "tensor") if mismatch["kind"] in TENSOR_KINDS else ""

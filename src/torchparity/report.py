@@ -113,33 +113,33 @@ def show(name, e, c):
     if isinstance(e, torch.Tensor) and isinstance(c, torch.Tensor):
         tol = TOLERANCE.get(e.dtype, 1e-4)
         if e.dtype != c.dtype or e.shape != c.shape:
-            print(f"{name}: eager {e.dtype} {tuple(e.shape)}, compiled {c.dtype} {tuple(c.shape)}")
+            print(f"{name}: uncompiled {e.dtype} {tuple(e.shape)}, compiled {c.dtype} {tuple(c.shape)}")
         elif e.requires_grad != c.requires_grad:
-            print(f"{name}: eager requires_grad={e.requires_grad}, compiled requires_grad={c.requires_grad}")
+            print(f"{name}: uncompiled requires_grad={e.requires_grad}, compiled requires_grad={c.requires_grad}")
         elif not torch.equal(e, c) and not (
             (e.is_floating_point() or e.is_complex()) and torch.allclose(c, e, atol=tol, rtol=tol, equal_nan=True)
         ):
-            print(f"{name}: eager {e.flatten()[:8].tolist()}, compiled {c.flatten()[:8].tolist()}")
+            print(f"{name}: uncompiled {e.flatten()[:8].tolist()}, compiled {c.flatten()[:8].tolist()}")
     elif type(e) is not type(c):
         # Zero gradients where eager has None pass, as in torchparity (PyTorch issue #131794).
         if not (e is None and "['grads']" in name and isinstance(c, torch.Tensor) and not c.count_nonzero()):
-            print(f"{name}: eager {type(e).__name__} {e!r}, compiled {type(c).__name__} {c!r}")
+            print(f"{name}: uncompiled {type(e).__name__} {e!r}, compiled {type(c).__name__} {c!r}")
     elif isinstance(e, (list, tuple)):
         if len(e) != len(c):
-            print(f"{name}: eager has {len(e)} items, compiled {len(c)}")
+            print(f"{name}: uncompiled has {len(e)} items, compiled {len(c)}")
         for i, (a, b) in enumerate(zip(e, c)):
             show(f"{name}[{i}]", a, b)
     elif isinstance(e, dict):
         if list(e) != list(c):
-            print(f"{name}: eager keys {list(e)}, compiled keys {list(c)}")
+            print(f"{name}: uncompiled keys {list(e)}, compiled keys {list(c)}")
         for key in e:
             if key in c:
                 show(f"{name}[{key!r}]", e[key], c[key])
     elif isinstance(e, float):
         if not (math.isclose(e, c, rel_tol=1e-5, abs_tol=1e-7) or (math.isnan(e) and math.isnan(c))):
-            print(f"{name}: eager {e!r}, compiled {c!r}")
+            print(f"{name}: uncompiled {e!r}, compiled {c!r}")
     elif e != c:
-        print(f"{name}: eager {e!r}, compiled {c!r}")
+        print(f"{name}: uncompiled {e!r}, compiled {c!r}")
 """
 
 
@@ -229,7 +229,7 @@ def _target(tree: ast.Module, scope: str = "{}") -> str:
 
 
 def _runs(config: Config) -> str:
-    runs = "eager = run(False)\ncompiled = run(True)"
+    runs = "uncompiled = run(False)\ncompiled = run(True)"
     if config.inference:
         return "with torch.no_grad():\n    " + runs.replace("\n", "\n    ")
     return runs
@@ -296,7 +296,7 @@ def _render_default(tree: ast.Module, config: Config, device: str) -> str:
         SNAP_HELPER,
         RUN_HELPER,
         "\n".join(lines),
-        _runs(config) + "\nshow('result', eager, compiled)",
+        _runs(config) + "\nshow('result', uncompiled, compiled)",
     )
 
 
@@ -319,7 +319,7 @@ def _render_scenario(source: str, tree: ast.Module, config: Config, device: str)
         SNAP_HELPER,
         FACTORY_HELPER,
         "\n".join(lines),
-        _runs(config) + "\nprint('eager:   ', eager)\nprint('compiled:', compiled)",
+        _runs(config) + "\nprint('uncompiled:', uncompiled)\nprint('compiled:  ', compiled)",
     )
 
 

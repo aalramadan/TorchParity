@@ -158,7 +158,8 @@ def run_program(
             if device == "cuda":
                 torch.cuda.synchronize()
         if reference and not replay.complete():
-            return Run(None, "the float64 run took another path than eager", DIVERGED, time.perf_counter() - start)
+            detail = "the float64 run took another path than the uncompiled run"
+            return Run(None, detail, DIVERGED, time.perf_counter() - start)
         return Run(flatten(observed), seconds=time.perf_counter() - start, random_draws=draws.seen, casts=record)
     except Exception as exc:
         return Run(None, _describe(exc), type(exc).__name__, time.perf_counter() - start)
@@ -207,7 +208,7 @@ def check_program(
             baselines[config.inference] = (plain, _reference(program, device, seed, plain, config.inference))
         plain, reference = baselines[config.inference]
         if plain.leaves is None:
-            skipped.append({"config": config.name, "reason": f"eager without grad raised {plain.error}"})
+            skipped.append({"config": config.name, "reason": f"the uncompiled run without grad raised {plain.error}"})
             continue
         compiled = run_program(program, device, config=config, seed=seed)
         if compiled.leaves is None:
@@ -260,7 +261,7 @@ def _check_invalid(
                             "path": "",
                             "kind": "accepts-invalid",
                             "severity": "gross",
-                            "detail": f"eager raised {eager.error}; compiled returned a result",
+                            "detail": f"the uncompiled run raised {eager.error}; the compiled run returned a result",
                         }
                     ],
                 }

@@ -17,7 +17,7 @@ from torchparity.validation import print_validation, validate
 def main(argv: list[str] | None = None) -> int:
     """Run the torchparity command line."""
     parser = argparse.ArgumentParser(
-        prog="torchparity", description="Find programs where torch.compile returns different values from eager PyTorch."
+        prog="torchparity", description="Find the PyTorch programs whose results change under torch.compile."
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -36,7 +36,9 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--device", default="cpu")
     check.add_argument("--configs", default="aot_eager,inductor")
     check.add_argument(
-        "--invalid-inputs", action="store_true", help="also flag a compiled run that returns where eager raises"
+        "--invalid-inputs",
+        action="store_true",
+        help="also flag a compiled run that returns where the uncompiled run raises",
     )
     check.add_argument("--json", action="store_true", help="print the verdict as JSON")
 
@@ -135,7 +137,7 @@ def print_verdict(verdict: dict) -> None:
     """Print a verdict as one line per difference, compile error, or skipped configuration."""
     print(f"{verdict['status']} on {verdict['device']} in {verdict['seconds']:.1f} s")
     if verdict.get("eager_error"):
-        print(f"  eager raised {verdict['eager_error']}")
+        print(f"  the uncompiled run raised {verdict['eager_error']}")
     for finding in verdict["findings"]:
         if finding["kind"] == "error":
             print(f"  {finding['config']:<12} error  {finding['error']}")
@@ -159,7 +161,7 @@ def print_summary(run: Path) -> int:
             print(f"  {r['folder']}  {r['severity']}  {','.join(r['configs'])}")
     errors = Counter(r.get("error", "")[:90] for r in records if r["status"] == "invalid")
     if errors:
-        print("most common eager errors:")
+        print("most common errors of the uncompiled run:")
         for text, count in errors.most_common(5):
             print(f"  {count:5d}  {text}")
     return 0

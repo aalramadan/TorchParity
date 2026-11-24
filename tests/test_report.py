@@ -134,8 +134,8 @@ def run_script(text, tmp_path):
 
 
 def printed_runs(stdout: str) -> tuple[str, str]:
-    eager, compiled = stdout.removeprefix("eager:").split("compiled:")
-    return eager.strip(), compiled.strip()
+    uncompiled, compiled = stdout.removeprefix("uncompiled:").split("\ncompiled:")
+    return uncompiled.strip(), compiled.strip()
 
 
 def test_rendered_default_program_runs_without_the_tensor_factory(tmp_path):
@@ -149,9 +149,10 @@ def test_rendered_default_program_runs_without_the_tensor_factory(tmp_path):
 def test_rendered_scenario_program_prints_both_runs(tmp_path):
     done = run_script(render_repro(SCENARIO, "eager", "cpu"), tmp_path)
     assert done.returncode == 0, done.stderr[-500:]
-    assert done.stdout.count("eager:") == 1 and done.stdout.count("compiled:") == 1
-    eager, compiled = printed_runs(done.stdout)
-    assert eager == compiled
+    labels = [line.split(":")[0] for line in done.stdout.splitlines()]
+    assert labels == ["uncompiled", "compiled"]
+    uncompiled, compiled = printed_runs(done.stdout)
+    assert uncompiled == compiled
 
 
 def test_rendered_scenario_draws_the_inputs_that_torchparity_draws(tmp_path):

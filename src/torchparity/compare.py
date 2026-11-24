@@ -57,10 +57,9 @@ def compare_runs(eager: list[Leaf], compiled: list[Leaf], reference: list[Leaf] 
 def _structure(eager: list[Leaf], compiled: list[Leaf]) -> Mismatch:
     for e, c in zip(eager, compiled, strict=False):
         if e.path != c.path:
-            return Mismatch(
-                e.path, "structure", "gross", f"eager has {e.path} ({_brief(e)}), compiled has {c.path} ({_brief(c)})"
-            )
-    longer, name = (eager, "eager") if len(eager) > len(compiled) else (compiled, "compiled")
+            detail = f"uncompiled has {e.path} ({_brief(e)}), compiled has {c.path} ({_brief(c)})"
+            return Mismatch(e.path, "structure", "gross", detail)
+    longer, name = (eager, "uncompiled") if len(eager) > len(compiled) else (compiled, "compiled")
     extra = longer[min(len(eager), len(compiled))]
     return Mismatch(extra.path, "structure", "gross", f"only the {name} run has {extra.path} ({_brief(extra)})")
 
@@ -78,7 +77,7 @@ def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None) -> Mismatch | None:
     if e.kind != c.kind:
         if _zero_grad_for_none(e, c):
             return None
-        return Mismatch(e.path, "type", "gross", f"eager {_brief(e)}, compiled {_brief(c)}")
+        return Mismatch(e.path, "type", "gross", f"uncompiled {_brief(e)}, compiled {_brief(c)}")
     if e.kind == "tensor":
         ref = r.value if r is not None and r.kind == "tensor" else None
         found = compare_tensor(e.path, e.value, c.value, ref)
@@ -90,17 +89,17 @@ def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None) -> Mismatch | None:
     if e.kind in ("float", "complex"):
         if _same_number(e, c):
             return None
-        return Mismatch(e.path, "python", "gross", f"eager {e.value!r}, compiled {c.value!r}")
+        return Mismatch(e.path, "python", "gross", f"uncompiled {e.value!r}, compiled {c.value!r}")
     # Each run loads the program module afresh, therefore its classes match by name.
     if type(e.value).__qualname__ != type(c.value).__qualname__:
         return Mismatch(
             e.path,
             "type",
             "gross",
-            f"eager {type(e.value).__qualname__} {_brief(e)}, compiled {type(c.value).__qualname__} {_brief(c)}",
+            f"uncompiled {type(e.value).__qualname__} {_brief(e)}, compiled {type(c.value).__qualname__} {_brief(c)}",
         )
     if e.value != c.value:
-        return Mismatch(e.path, "python", "gross", f"eager {_brief(e)}, compiled {_brief(c)}")
+        return Mismatch(e.path, "python", "gross", f"uncompiled {_brief(e)}, compiled {_brief(c)}")
     return None
 
 
@@ -134,17 +133,17 @@ def compare_tensor(path: str, e: TensorSnapshot, c: TensorSnapshot, r: TensorSna
     """Compare two tensors; a value difference counts only if the float64 run sides with eager."""
     et, ct = e.tensor, c.tensor
     if et.dtype != ct.dtype:
-        return Mismatch(path, "dtype", "gross", f"eager {et.dtype}, compiled {ct.dtype}")
+        return Mismatch(path, "dtype", "gross", f"uncompiled {et.dtype}, compiled {ct.dtype}")
     if et.shape != ct.shape:
-        return Mismatch(path, "shape", "gross", f"eager {tuple(et.shape)}, compiled {tuple(ct.shape)}")
+        return Mismatch(path, "shape", "gross", f"uncompiled {tuple(et.shape)}, compiled {tuple(ct.shape)}")
     if e.type_name != c.type_name:
-        return Mismatch(path, "type", "gross", f"eager {e.type_name}, compiled {c.type_name}")
+        return Mismatch(path, "type", "gross", f"uncompiled {e.type_name}, compiled {c.type_name}")
     if e.requires_grad != c.requires_grad:
         return Mismatch(
             path,
             "requires_grad",
             "gross",
-            f"eager requires_grad={e.requires_grad}, compiled requires_grad={c.requires_grad}",
+            f"uncompiled requires_grad={e.requires_grad}, compiled requires_grad={c.requires_grad}",
         )
     if et.numel() == 0:
         return None
@@ -171,7 +170,7 @@ def _compare_exact(path: str, et: torch.Tensor, ct: torch.Tensor, rt: torch.Tens
         path,
         "value",
         "gross",
-        f"{int(bad.sum())} of {et.numel()} elements differ; at {index} eager {et[index].item()}, "
+        f"{int(bad.sum())} of {et.numel()} elements differ; at {index} uncompiled {et[index].item()}, "
         f"compiled {ct[index].item()}",
     )
 
@@ -205,7 +204,7 @@ def _compare_float(
                 "nonfinite",
                 "gross",
                 f"{int(bad.sum())} of {e.numel()} elements differ in NaN or infinity; at {index} "
-                f"eager {e[index].item()}, compiled {c[index].item()}",
+                f"uncompiled {e[index].item()}, compiled {c[index].item()}",
             )
     finite = (ce == 0) & (cc == 0)
     if cr is not None:
@@ -224,7 +223,7 @@ def _compare_float(
         scale = max(float(rf.abs().max()), 1e-6)
         worst = float((cf - rf).abs().max()) / scale
         detail = (
-            f"RMSE against float64: compiled {compiled_error:.3g}, eager {eager_error:.3g}; "
+            f"RMSE against float64: compiled {compiled_error:.3g}, uncompiled {eager_error:.3g}; "
             f"largest compiled error {worst:.3g} of the largest magnitude"
         )
     else:
@@ -235,7 +234,7 @@ def _compare_float(
     gap &= finite
     index = _first(gap) if gap.any() else _first(finite)
     severity = "gross" if worst > GROSS.get(dtype, GROSS_DEFAULT) else "precision"
-    detail += f"; at {index} eager {e[index].item():.6g}, compiled {c[index].item():.6g}"
+    detail += f"; at {index} uncompiled {e[index].item():.6g}, compiled {c[index].item():.6g}"
     if r is not None:
         detail += f", float64 {r[index].item():.6g}"
     return Mismatch(path, "value", severity, detail)
