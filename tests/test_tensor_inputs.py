@@ -4,8 +4,8 @@ import enum
 import torch
 
 from torchparity.compare import compare_runs
-from torchparity.observe import flatten
-from torchparity.tensors import TensorFactory, TensorSnapshot, snapshot
+from torchparity.tensor_inputs import TensorFactory, TensorSnapshot, snapshot
+from torchparity.value_paths import flatten
 
 
 @dataclasses.dataclass

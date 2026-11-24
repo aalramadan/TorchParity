@@ -48,7 +48,7 @@ CONFIGS = {
 LOCALIZATION = ("eager", "aot_eager", "aot_eager_decomp_partition", "inductor")
 
 
-def resolve(names: list[str], device: str) -> list[Config]:
+def resolve_configs(names: list[str], device: str) -> list[Config]:
     """Return the configurations with these names that apply to the device."""
     unknown = [n for n in names if n not in CONFIGS]
     if unknown:

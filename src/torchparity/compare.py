@@ -2,8 +2,8 @@ from dataclasses import dataclass
 
 import torch
 
-from torchparity.observe import Leaf, same_float
-from torchparity.tensors import TensorSnapshot
+from torchparity.tensor_inputs import TensorSnapshot
+from torchparity.value_paths import Leaf, same_float
 
 TOLERANCE = {
     torch.float64: 1e-4,
@@ -57,14 +57,14 @@ def compare_runs(eager: list[Leaf], compiled: list[Leaf], reference: list[Leaf] 
 def _structure(eager: list[Leaf], compiled: list[Leaf]) -> Mismatch:
     for e, c in zip(eager, compiled, strict=False):
         if e.path != c.path:
-            detail = f"uncompiled has {e.path} ({_brief(e)}), compiled has {c.path} ({_brief(c)})"
+            detail = f"uncompiled has {e.path} ({_leaf_summary(e)}), compiled has {c.path} ({_leaf_summary(c)})"
             return Mismatch(e.path, "structure", "gross", detail)
     longer, name = (eager, "uncompiled") if len(eager) > len(compiled) else (compiled, "compiled")
     extra = longer[min(len(eager), len(compiled))]
-    return Mismatch(extra.path, "structure", "gross", f"only the {name} run has {extra.path} ({_brief(extra)})")
+    return Mismatch(extra.path, "structure", "gross", f"only the {name} run has {extra.path} ({_leaf_summary(extra)})")
 
 
-def _brief(leaf: Leaf) -> str:
+def _leaf_summary(leaf: Leaf) -> str:
     if leaf.kind == "tensor":
         t = leaf.value.tensor
         return f"tensor {tuple(t.shape)} {str(t.dtype).replace('torch.', '')}"
@@ -77,7 +77,7 @@ def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None) -> Mismatch | None:
     if e.kind != c.kind:
         if _zero_grad_for_none(e, c):
             return None
-        return Mismatch(e.path, "type", "gross", f"uncompiled {_brief(e)}, compiled {_brief(c)}")
+        return Mismatch(e.path, "type", "gross", f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}")
     if e.kind == "tensor":
         ref = r.value if r is not None and r.kind == "tensor" else None
         found = compare_tensor(e.path, e.value, c.value, ref)
@@ -96,10 +96,11 @@ def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None) -> Mismatch | None:
             e.path,
             "type",
             "gross",
-            f"uncompiled {type(e.value).__qualname__} {_brief(e)}, compiled {type(c.value).__qualname__} {_brief(c)}",
+            f"uncompiled {type(e.value).__qualname__} {_leaf_summary(e)}, "
+            f"compiled {type(c.value).__qualname__} {_leaf_summary(c)}",
         )
     if e.value != c.value:
-        return Mismatch(e.path, "python", "gross", f"uncompiled {_brief(e)}, compiled {_brief(c)}")
+        return Mismatch(e.path, "python", "gross", f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}")
     return None
 
 
@@ -165,7 +166,7 @@ def _compare_exact(path: str, et: torch.Tensor, ct: torch.Tensor, rt: torch.Tens
     bad = differ & (rt == et) if rt is not None and rt.dtype == et.dtype else differ
     if not bad.any():
         return None
-    index = _first(bad)
+    index = _first_index(bad)
     return Mismatch(
         path,
         "value",
@@ -175,7 +176,7 @@ def _compare_exact(path: str, et: torch.Tensor, ct: torch.Tensor, rt: torch.Tens
     )
 
 
-def _classes(t: torch.Tensor) -> torch.Tensor:
+def _nonfinite_classes(t: torch.Tensor) -> torch.Tensor:
     out = torch.zeros(t.shape, dtype=torch.int8)
     out[torch.isnan(t)] = 1
     out[t == float("inf")] = 2
@@ -192,13 +193,13 @@ def _compare_float(
     tolerate: bool = True,
 ) -> Mismatch | None:
     tol = TOLERANCE.get(dtype, 1e-4)
-    ce, cc = _classes(e), _classes(c)
-    cr = _classes(r) if r is not None else None
+    ce, cc = _nonfinite_classes(e), _nonfinite_classes(c)
+    cr = _nonfinite_classes(r) if r is not None else None
     differ = ce != cc
     if differ.any():
         bad = differ & (cr == ce) if cr is not None else differ
         if bad.any():
-            index = _first(bad)
+            index = _first_index(bad)
             return Mismatch(
                 path,
                 "nonfinite",
@@ -232,7 +233,7 @@ def _compare_float(
         detail = f"no float64 reference; largest difference {worst:.3g} of the largest magnitude"
     gap = (c - e).abs() > tol * (1 + e.abs())
     gap &= finite
-    index = _first(gap) if gap.any() else _first(finite)
+    index = _first_index(gap) if gap.any() else _first_index(finite)
     severity = "gross" if worst > GROSS.get(dtype, GROSS_DEFAULT) else "precision"
     detail += f"; at {index} uncompiled {e[index].item():.6g}, compiled {c[index].item():.6g}"
     if r is not None:
@@ -244,5 +245,5 @@ def _rmse(a: torch.Tensor, b: torch.Tensor) -> float:
     return float(torch.sqrt(torch.mean((a - b) ** 2)))
 
 
-def _first(mask: torch.Tensor) -> tuple[int, ...]:
+def _first_index(mask: torch.Tensor) -> tuple[int, ...]:
     return tuple(int(i) for i in mask.nonzero()[0])

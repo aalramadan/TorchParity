@@ -1,6 +1,6 @@
 import torch
 
-from torchparity.reference import CastRecord, record_casts, to_float64
+from torchparity.float64_reference import CastRecord, record_casts, to_float64
 
 
 def eager_casts(fn, *args) -> CastRecord:

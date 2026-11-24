@@ -1,9 +1,9 @@
-from torchparity.generators import python_semantics, tensor_programs
-from torchparity.program import Program
+from torchparity.generators import python_programs, tensor_programs
+from torchparity.program_loader import Program
 
 FAMILIES = {
     "tensor": tensor_programs.generate,
-    "python": python_semantics.generate,
+    "python": python_programs.generate,
 }
 
 

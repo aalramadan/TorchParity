@@ -4,8 +4,8 @@ import math
 import torch
 
 from torchparity.compare import compare_runs, compare_tensor
-from torchparity.observe import Leaf, flatten
-from torchparity.tensors import TensorSnapshot, snapshot
+from torchparity.tensor_inputs import TensorSnapshot, snapshot
+from torchparity.value_paths import Leaf, flatten
 
 
 class Sub(torch.Tensor):

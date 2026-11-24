@@ -5,7 +5,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from torchparity.pool import WorkerPool
+from torchparity.worker_pool import WorkerPool
 
 FAMILY_DEVICES = {"python": ("cpu",)}
 FAMILY_TIMEOUT = {"tensor": 600.0, "python": 120.0}
@@ -37,7 +37,7 @@ def family_devices(family: str, devices: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(d for d in devices if d in FAMILY_DEVICES.get(family, devices))
 
 
-def jobs(family: str, devices: tuple[str, ...], first_seed: int, cuda_share: float, timeout: float):
+def campaign_jobs(family: str, devices: tuple[str, ...], first_seed: int, cuda_share: float, timeout: float):
     """Yield one job per seed, alternating devices by the share of seeds that run on the GPU."""
     allowed = family_devices(family, devices)
     for i, seed in enumerate(itertools.count(first_seed)):
@@ -103,7 +103,7 @@ def campaign(
             )
 
     pool = WorkerPool(workers, out / "workers", timeout, FAMILY_RECYCLE.get(family, 200))
-    source = jobs(family, devices, first_seed, cuda_share, timeout)
+    source = campaign_jobs(family, devices, first_seed, cuda_share, timeout)
     if max_jobs is not None:
         source = itertools.islice(source, max_jobs)
     try:

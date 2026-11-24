@@ -1,5 +1,5 @@
-from torchparity.configs import resolve
-from torchparity.execute import check_program, run_program
+from torchparity.check_program import check_program, run_program
+from torchparity.compile_configs import resolve_configs
 from torchparity.generators import generate
 
 
@@ -27,6 +27,7 @@ def test_python_programs_run_eagerly_and_name_their_configurations():
 
 def test_python_programs_agree_with_dynamo_on_most_seeds():
     statuses = [
-        check_program(generate("python", seed, "cpu"), "cpu", resolve(["eager"], "cpu")).status for seed in range(20)
+        check_program(generate("python", seed, "cpu"), "cpu", resolve_configs(["eager"], "cpu")).status
+        for seed in range(20)
     ]
     assert statuses.count("ok") >= 15, statuses

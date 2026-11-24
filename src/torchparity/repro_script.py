@@ -1,9 +1,9 @@
 import ast
 
 from torchparity.compare import TOLERANCE
-from torchparity.configs import CONFIGS, Config
-from torchparity.reduce import _literal
-from torchparity.tensors import SPECIAL_VALUES
+from torchparity.compile_configs import CONFIGS, Config
+from torchparity.reduce import _python_literal
+from torchparity.tensor_inputs import SPECIAL_VALUES
 
 SPECIAL_HELPER = """
 def special(shape, dtype, p=0.4):
@@ -143,7 +143,7 @@ def show(name, e, c):
 """
 
 
-class _Factory(ast.NodeTransformer):
+class _FactoryCallRewriter(ast.NodeTransformer):
     """Rewrites the calls of the tensor factory T into plain torch calls on DEVICE."""
 
     def __init__(self):
@@ -211,14 +211,14 @@ def render_repro(source: str, config_name: str, device: str) -> str:
     return _render_default(tree, config, device)
 
 
-def _constant(tree: ast.Module, name: str, default):
+def _module_constant(tree: ast.Module, name: str, default):
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets):
             return ast.literal_eval(stmt.value)
     return default
 
 
-def _target(tree: ast.Module, scope: str = "{}") -> str:
+def _compiled_callable(tree: ast.Module, scope: str = "{}") -> str:
     """Return the expression of the callable that torchparity compiles: build(), fn, or Model()."""
     names = {s.name for s in tree.body if isinstance(s, (ast.FunctionDef, ast.ClassDef))}
     names |= {t.id for s in tree.body if isinstance(s, ast.Assign) for t in s.targets if isinstance(t, ast.Name)}
@@ -240,11 +240,11 @@ def _tolerance() -> str:
 
 
 def _render_default(tree: ast.Module, config: Config, device: str) -> str:
-    grad = _constant(tree, "GRAD", None)
-    calls = _constant(tree, "CALLS", 1)
-    probe = _constant(tree, "PROBE", True)
-    variants = _constant(tree, "VARIANTS", [])
-    factory = _Factory()
+    grad = _module_constant(tree, "GRAD", None)
+    calls = _module_constant(tree, "CALLS", 1)
+    probe = _module_constant(tree, "PROBE", True)
+    variants = _module_constant(tree, "VARIANTS", [])
+    factory = _FactoryCallRewriter()
     body = []
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign) and any(
@@ -257,12 +257,12 @@ def _render_default(tree: ast.Module, config: Config, device: str) -> str:
             stmt.args = ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[])
         body.append(stmt)
     module = ast.unparse(ast.Module(body, []))
-    special = SPECIAL_HELPER.format(values=_literal(list(SPECIAL_VALUES))) if factory.uses_special else ""
+    special = SPECIAL_HELPER.format(values=_python_literal(list(SPECIAL_VALUES))) if factory.uses_special else ""
     lines = [
         "def run(compiled):",
         "    random.seed(0)",
         "    torch.manual_seed(0)",
-        f"    f = {_target(tree)}",
+        f"    f = {_compiled_callable(tree)}",
         "    if compiled:",
         f"        f = {compile_call(config, 'f')}",
         "    observed = []",
@@ -288,7 +288,7 @@ def _render_default(tree: ast.Module, config: Config, device: str) -> str:
     if probe:
         lines.append('    observed.append({"probe": probe(out, args)})')
     lines.append("    return observed")
-    return _script(
+    return _join_sections(
         "import copy\nimport math\nimport random\n\nimport torch\nimport torch.nn.functional as F",
         f'DEVICE = "{device}"\nTOLERANCE = {_tolerance()}',
         module,
@@ -307,15 +307,15 @@ def _render_scenario(source: str, tree: ast.Module, config: Config, device: str)
         '    exec(compile(SOURCE, "program.py", "exec"), namespace)',
         "    random.seed(0)",
         "    torch.manual_seed(0)",
-        f"    f = {_target(tree, 'namespace[{!r}]')}",
+        f"    f = {_compiled_callable(tree, 'namespace[{!r}]')}",
         "    if compiled:",
         f"        f = {compile_call(config, 'f')}",
         '    return namespace["scenario"](f, T)',
     ]
-    return _script(
+    return _join_sections(
         "import copy\nimport random\n\nimport torch",
         f'DEVICE = "{device}"\nSOURCE = {source!r}',
-        SPECIAL_HELPER.format(values=_literal(list(SPECIAL_VALUES))),
+        SPECIAL_HELPER.format(values=_python_literal(list(SPECIAL_VALUES))),
         SNAP_HELPER,
         FACTORY_HELPER,
         "\n".join(lines),
@@ -323,5 +323,5 @@ def _render_scenario(source: str, tree: ast.Module, config: Config, device: str)
     )
 
 
-def _script(*parts: str) -> str:
+def _join_sections(*parts: str) -> str:
     return "\n\n\n".join(part.strip() for part in parts if part) + "\n"

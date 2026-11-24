@@ -3,19 +3,19 @@ import random
 import torch
 import torch.nn.functional as F
 
-from torchparity.execute import run_program
+from torchparity.check_program import run_program
 from torchparity.generators import generate
-from torchparity.generators.tensor_programs import BINARY, REDUCE, UNARY, Builder
+from torchparity.generators.tensor_programs import BINARY, REDUCE, UNARY, TensorProgramBuilder
 
 
-def builder_with(seed: int, **tensors: torch.Tensor) -> Builder:
-    builder = Builder(seed, "cpu")
+def builder_with(seed: int, **tensors: torch.Tensor) -> TensorProgramBuilder:
+    builder = TensorProgramBuilder(seed, "cpu")
     builder.env = dict(tensors)
     return builder
 
 
 def failures(templates: tuple[str, ...], **tensors: torch.Tensor) -> list[tuple[str, str]]:
-    builder = Builder(0, "cpu")
+    builder = TensorProgramBuilder(0, "cpu")
     names = {name: name for name in tensors}
     failed = []
     for template in templates:
@@ -62,7 +62,7 @@ def test_as_strided_views_start_inside_their_tensor():
 
 
 def test_random_programs_use_float32_or_float64():
-    builders = [Builder(seed, "cpu") for seed in range(2000)]
+    builders = [TensorProgramBuilder(seed, "cpu") for seed in range(2000)]
     dtypes = {builder.dtype for builder in builders if builder.random_ops}
     assert dtypes and dtypes <= {torch.float32, torch.float64}
 
@@ -70,7 +70,7 @@ def test_random_programs_use_float32_or_float64():
 def test_programs_whose_backward_fails_have_no_input_that_requires_grad():
     fallbacks = []
     for seed in range(300):
-        if not Builder(seed, "cpu").grad:
+        if not TensorProgramBuilder(seed, "cpu").grad:
             continue
         source = generate("tensor", seed, "cpu").source
         if "GRAD = False" in source:
@@ -80,7 +80,7 @@ def test_programs_whose_backward_fails_have_no_input_that_requires_grad():
 
 
 def test_pruning_keeps_the_values_of_the_kept_inputs():
-    builder = Builder(0, "cpu")
+    builder = TensorProgramBuilder(0, "cpu")
     builder.input_lines = ["a0 = T.randn(3)", "a1 = T.randn(4)", "a2 = T.randn(3)"]
     builder.input_names = ["a0", "a1", "a2"]
     builder.lines = ["v0 = a0 + a2"]
@@ -93,7 +93,7 @@ def test_pruning_keeps_the_values_of_the_kept_inputs():
 
 
 def test_a_body_that_fails_on_a_later_call_is_rejected():
-    builder = Builder(0, "cpu")
+    builder = TensorProgramBuilder(0, "cpu")
     builder.input_lines = ["a0 = T.randn(1, 3)"]
     builder.input_names = ["a0"]
     lines = ["v0 = a0.clone()", "a0.squeeze_()", "v1 = v0.amax(dim=(0, 1))"]
@@ -109,7 +109,7 @@ def test_inplace_statements_never_resize_an_empty_tensor():
 
 
 def test_resized_inputs_change_a_bound_input_and_leave_unbound_draws_alone():
-    builder = Builder(0, "cpu")
+    builder = TensorProgramBuilder(0, "cpu")
     builder.input_lines = ["a0 = T.randn(4, 3)", "T.randint(0, 7, 9)"]
     builder.input_names = ["a0"]
     builder.lines = ["v0 = a0.sum(0)"]

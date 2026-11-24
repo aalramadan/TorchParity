@@ -2,8 +2,8 @@ import collections
 
 import torch
 
-from torchparity.observe import flatten, same_float
-from torchparity.tensors import TensorSnapshot
+from torchparity.tensor_inputs import TensorSnapshot
+from torchparity.value_paths import flatten, same_float
 
 
 class Base:

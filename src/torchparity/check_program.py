@@ -6,11 +6,11 @@ from dataclasses import dataclass, field
 import torch
 
 from torchparity.compare import compare_runs
-from torchparity.configs import Config
-from torchparity.observe import Leaf, flatten
-from torchparity.program import Program, build_target, load_module, unload_module
-from torchparity.reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
-from torchparity.tensors import TensorFactory, snapshot
+from torchparity.compile_configs import Config
+from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
+from torchparity.program_loader import Program, build_target, load_module, unload_module
+from torchparity.tensor_inputs import TensorFactory, snapshot
+from torchparity.value_paths import Leaf, flatten
 
 INVALID_INPUT_ERRORS = ("RuntimeError", "ValueError", "IndexError")
 DIVERGED = "Float64RunDiverged"
@@ -82,33 +82,33 @@ def default_scenario(module, f, T: TensorFactory):
     if grad and torch.is_grad_enabled():
         observed.append({"grads": _backward(out, args, T)})
     if getattr(module, "PROBE", True):
-        observed.append({"probe": _probe(out, args)})
+        observed.append({"probe": _probe_aliasing(out, args)})
     return observed
 
 
-def _tensors(value) -> list[torch.Tensor]:
+def _tensors_in(value) -> list[torch.Tensor]:
     if isinstance(value, torch.Tensor):
         return [value]
     if isinstance(value, (list, tuple)):
-        return [t for item in value for t in _tensors(item)]
+        return [t for item in value for t in _tensors_in(item)]
     if isinstance(value, dict):
-        return [t for item in value.values() for t in _tensors(item)]
+        return [t for item in value.values() for t in _tensors_in(item)]
     return []
 
 
 def _backward(out, args, T: TensorFactory):
-    roots = [t for t in _tensors(out) if t.requires_grad and (t.is_floating_point() or t.is_complex())]
+    roots = [t for t in _tensors_in(out) if t.requires_grad and (t.is_floating_point() or t.is_complex())]
     if not roots:
         return "no differentiable output"
     torch.autograd.backward(roots, [T.like(t) for t in roots])
     return [snapshot(a.grad) if isinstance(a, torch.Tensor) else None for a in args]
 
 
-def _probe(out, args):
+def _probe_aliasing(out, args):
     """Add one to each floating output in place and report the inputs, which change only through aliases."""
     raised = []
     with torch.no_grad():
-        for t in _tensors(out):
+        for t in _tensors_in(out):
             if not (t.is_floating_point() or t.is_complex()):
                 continue
             try:
@@ -135,7 +135,7 @@ def run_program(
     try:
         module = load_module(program)
     except Exception as exc:
-        return Run(None, _describe(exc), type(exc).__name__, time.perf_counter() - start)
+        return Run(None, _error_summary(exc), type(exc).__name__, time.perf_counter() - start)
     draws = RandomDraws(device)
     record = CastRecord()
     replay = casts if casts is not None else CastRecord()
@@ -162,15 +162,15 @@ def run_program(
             return Run(None, detail, DIVERGED, time.perf_counter() - start)
         return Run(flatten(observed), seconds=time.perf_counter() - start, random_draws=draws.seen, casts=record)
     except Exception as exc:
-        return Run(None, _describe(exc), type(exc).__name__, time.perf_counter() - start)
+        return Run(None, _error_summary(exc), type(exc).__name__, time.perf_counter() - start)
     finally:
         unload_module(module)
 
 
-def _describe(exc: BaseException) -> str:
+def _error_summary(exc: BaseException) -> str:
     cause = getattr(exc, "inner_exception", None) or exc.__cause__
     if cause is not None and type(exc).__name__ in ("BackendCompilerFailed", "InductorError"):
-        return f"{type(exc).__name__}: {_describe(cause)}"
+        return f"{type(exc).__name__}: {_error_summary(cause)}"
     text = [line for line in str(exc).strip().splitlines() if line.strip()]
     head = text[0] if text else ""
     if len(head) > 300:

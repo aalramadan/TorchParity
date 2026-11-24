@@ -5,8 +5,8 @@ import types
 
 import torch
 
-from torchparity.program import Program
-from torchparity.tensors import TensorFactory
+from torchparity.program_loader import Program
+from torchparity.tensor_inputs import TensorFactory
 
 HEADER = """import collections
 import contextlib
@@ -618,7 +618,7 @@ SCENARIO_CALLS = 4
 MAX_SIZE = 1000
 
 
-def _kinds(value) -> set[str]:
+def _value_kinds(value) -> set[str]:
     if isinstance(value, types.FunctionType):
         return set()
     kinds = {"any"}
@@ -654,7 +654,7 @@ def _kinds(value) -> set[str]:
         kinds.add("d")
     elif isinstance(value, (set, frozenset)):
         # CPython iterates a set in hash order and Dynamo in insertion order, a known divergence kept out of programs.
-        if isinstance(value, frozenset) and value and all(isinstance(v, int) for v in _members(value)):
+        if isinstance(value, frozenset) and value and all(isinstance(v, int) for v in _elements_of(value)):
             return {"set", "hashable"}
         return {"set"}
     elif type(value).__name__ in ("Box", "SubBox"):
@@ -664,7 +664,7 @@ def _kinds(value) -> set[str]:
     return kinds
 
 
-class PythonBuilder:
+class PythonProgramBuilder:
     """Grows a function that mixes Python semantics with tensor operations, for differential runs of Dynamo."""
 
     def __init__(self, seed: int):
@@ -732,14 +732,14 @@ class PythonBuilder:
     def execute(self, lines: list[str]) -> dict | None:
         """Run the body on the CPU and return its local variables, or None on an error or on values that grow large."""
         try:
-            return _run(self.source(lines, "return dict(locals())", ""), self.bounded_calls)
+            return _run_generated(self.source(lines, "return dict(locals())", ""), self.bounded_calls)
         except Exception:
             return None
 
     def bounded_calls(self, namespace: dict, T: TensorFactory) -> dict | None:
         """Return the locals of one call, or None when the values outgrow MAX_SIZE over SCENARIO_CALLS calls."""
         env = namespace["fn"](T.randn(*self.shape), namespace["make_data"]())
-        if _size(env) > MAX_SIZE:
+        if _object_size(env) > MAX_SIZE:
             return None
         x, data = T.randn(*self.shape), namespace["make_data"]()
         for _ in range(SCENARIO_CALLS):
@@ -748,7 +748,7 @@ class PythonBuilder:
             except Exception:
                 # scenario_runs drops the state changes when a later call fails.
                 return env
-            if _size(later) > MAX_SIZE:
+            if _object_size(later) > MAX_SIZE:
                 return None
         return env
 
@@ -779,7 +779,7 @@ class PythonBuilder:
             candidates = [
                 name
                 for name, value in self.env.items()
-                if name not in ("x",) and not name.startswith("_") and kind in _kinds(value)
+                if name not in ("x",) and not name.startswith("_") and kind in _value_kinds(value)
             ]
             if index and candidates:
                 others = [c for c in candidates if c not in chosen.values()]
@@ -890,20 +890,20 @@ class PythonBuilder:
     def scenario_runs(self, source: str) -> bool:
         """Return whether the full scenario runs eagerly."""
         try:
-            _run(source, lambda namespace, T: namespace["scenario"](lambda *a: namespace["fn"](*a), T))
+            _run_generated(source, lambda namespace, T: namespace["scenario"](lambda *a: namespace["fn"](*a), T))
             return True
         except Exception:
             return False
 
 
-def _run(source: str, call):
+def _run_generated(source: str, call):
     namespace: dict = {"__name__": "torchparity_generation"}
     exec(compile(source, "<generator>", "exec"), namespace)
     torch.manual_seed(0)
     return call(namespace, TensorFactory("cpu"))
 
 
-def _size(value) -> int:
+def _object_size(value) -> int:
     seen: set[int] = set()
     stack = [value]
     total = 0
@@ -918,11 +918,11 @@ def _size(value) -> int:
             continue
         elif isinstance(item, (dict, list, tuple, set, frozenset, collections.deque)):
             seen.add(id(item))
-            stack += _members(item)
+            stack += _elements_of(item)
     return total
 
 
-def _members(value) -> list:
+def _elements_of(value) -> list:
     if isinstance(value, dict):
         return [*dict.keys(value), *dict.values(value)]
     # The base __iter__ skips the sorting __iter__ of MySet, which fails on mixed elements.
@@ -939,7 +939,7 @@ def _returnable(value, depth: int = 0) -> bool:
     if isinstance(value, (bool, int, float, complex, str, bytes, type(None), torch.Tensor, torch.Size, torch.dtype)):
         return True
     if isinstance(value, (list, tuple, set, frozenset)):
-        return all(_returnable(v, depth + 1) for v in _members(value))
+        return all(_returnable(v, depth + 1) for v in _elements_of(value))
     if isinstance(value, dict):
         return all(_returnable(k, depth + 1) and _returnable(v, depth + 1) for k, v in value.items())
     if type(value).__name__ in (
@@ -959,4 +959,4 @@ def _returnable(value, depth: int = 0) -> bool:
 
 def generate(seed: int, device: str) -> Program:
     """Return the Python-semantics program of a seed; it always runs on the CPU."""
-    return PythonBuilder(seed).build()
+    return PythonProgramBuilder(seed).build()

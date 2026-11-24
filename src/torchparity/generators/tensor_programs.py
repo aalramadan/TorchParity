@@ -4,8 +4,8 @@ import re
 
 import torch
 
-from torchparity.program import Program
-from torchparity.tensors import TensorFactory
+from torchparity.program_loader import Program
+from torchparity.tensor_inputs import TensorFactory
 
 FLOAT_DTYPES = ((torch.float32, 55), (torch.bfloat16, 20), (torch.float16, 15), (torch.float64, 10))
 RANDOM_DTYPES = (torch.float32, torch.float64)
@@ -219,7 +219,7 @@ REDUCE = (
 )
 
 
-class Builder:
+class TensorProgramBuilder:
     """Grows a straight-line tensor program, keeping each statement that runs eagerly on the CPU."""
 
     def __init__(self, seed: int, device: str):
@@ -1117,4 +1117,4 @@ def _dtype_name(dtype: torch.dtype) -> str:
 
 def generate(seed: int, device: str) -> Program:
     """Return the tensor program of a seed."""
-    return Builder(seed, device).build()
+    return TensorProgramBuilder(seed, device).build()

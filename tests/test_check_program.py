@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from torchparity.configs import CONFIGS, Config, resolve
-from torchparity.execute import check_program, run_program
-from torchparity.program import Program
+from torchparity.check_program import check_program, run_program
+from torchparity.compile_configs import CONFIGS, Config, resolve_configs
+from torchparity.program_loader import Program
 
 VIEWS = """
 import torch
@@ -66,7 +66,7 @@ def stale_backend(gm, example_inputs):
 
 def test_correct_backend_finds_nothing():
     for source in (VIEWS, GRAD, STATE):
-        verdict = check_program(Program(source), "cpu", resolve(["eager", "aot_eager"], "cpu"))
+        verdict = check_program(Program(source), "cpu", resolve_configs(["eager", "aot_eager"], "cpu"))
         assert verdict.status == "ok", verdict.findings
 
 
@@ -91,7 +91,7 @@ def test_stale_results_across_calls_are_flagged():
 
 def test_program_that_raises_eagerly_is_invalid():
     source = "import torch\n\ndef fn(x):\n    return x @ x\n\ndef inputs(T):\n    return T.randn(2, 3)\n"
-    assert check_program(Program(source), "cpu", resolve(["eager"], "cpu")).status == "invalid"
+    assert check_program(Program(source), "cpu", resolve_configs(["eager"], "cpu")).status == "invalid"
 
 
 def test_reference_run_uses_float64():
@@ -103,8 +103,8 @@ def test_reference_run_uses_float64():
 
 def test_configurations_follow_their_device():
     names = ["inductor", "inductor-cudagraphs", "inductor-cpp-wrapper"]
-    assert [c.name for c in resolve(names, "cpu")] == ["inductor", "inductor-cpp-wrapper"]
-    assert [c.name for c in resolve(names, "cuda")] == ["inductor", "inductor-cudagraphs"]
+    assert [c.name for c in resolve_configs(names, "cpu")] == ["inductor", "inductor-cpp-wrapper"]
+    assert [c.name for c in resolve_configs(names, "cuda")] == ["inductor", "inductor-cudagraphs"]
     assert "inductor-dynamic" in CONFIGS
 
 
@@ -344,7 +344,7 @@ def test_inference_configurations_compile_and_compare_without_grad():
 
 
 def test_program_that_differs_between_eager_runs_is_nondeterministic():
-    assert check_program(Program(CLOCK), "cpu", resolve(["eager"], "cpu")).status == "nondeterministic"
+    assert check_program(Program(CLOCK), "cpu", resolve_configs(["eager"], "cpu")).status == "nondeterministic"
 
 
 def test_compile_failure_gives_the_error_status():
@@ -371,7 +371,7 @@ def test_input_variants_are_called_and_compared():
 
 
 def test_lost_alias_between_output_and_input_is_flagged():
-    assert check_program(Program(VIEW_OUT), "cpu", resolve(["eager"], "cpu")).status == "ok"
+    assert check_program(Program(VIEW_OUT), "cpu", resolve_configs(["eager"], "cpu")).status == "ok"
     verdict = check_program(Program(VIEW_OUT), "cpu", [Config("cloning", backend=cloning_backend)])
     assert any("['probe']" in p for p in _paths(verdict))
 

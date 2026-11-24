@@ -5,7 +5,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from torchparity.configs import CONFIGS, LOCALIZATION
+from torchparity.compile_configs import CONFIGS, LOCALIZATION
 from torchparity.reduce import CheckPool, Target, error_key, error_type, job_ids, keeps_target, leaf_type, path_section
 
 COMPONENTS = {

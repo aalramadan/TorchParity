@@ -3,8 +3,8 @@ import time
 import pytest
 import torch
 
-import torchparity.pool as pool_module
-from torchparity.pool import WorkerPool
+import torchparity.worker_pool as pool_module
+from torchparity.worker_pool import WorkerPool
 
 OK = "import torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    return T.randn(3)\n"
 CRASH = "import os\nimport torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    os._exit(3)\n"

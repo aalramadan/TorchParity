@@ -1,34 +1,34 @@
 import pytest
 
-from torchparity.generators import python_semantics
-from torchparity.generators.python_semantics import PythonBuilder, _kinds, _returnable
+from torchparity.generators import python_programs
+from torchparity.generators.python_programs import PythonProgramBuilder, _returnable, _value_kinds
 
 TEMPLATES = (
-    python_semantics.INT_EXPR
-    + python_semantics.FLOAT_EXPR
-    + python_semantics.BOOL_EXPR
-    + python_semantics.STR_EXPR
-    + python_semantics.LIST_EXPR
-    + python_semantics.DICT_EXPR
-    + python_semantics.SET_EXPR
-    + python_semantics.TUPLE_EXPR
-    + python_semantics.OBJECT_EXPR
-    + python_semantics.MUTATE
-    + python_semantics.BLOCKS
-    + python_semantics.TENSOR
+    python_programs.INT_EXPR
+    + python_programs.FLOAT_EXPR
+    + python_programs.BOOL_EXPR
+    + python_programs.STR_EXPR
+    + python_programs.LIST_EXPR
+    + python_programs.DICT_EXPR
+    + python_programs.SET_EXPR
+    + python_programs.TUPLE_EXPR
+    + python_programs.OBJECT_EXPR
+    + python_programs.MUTATE
+    + python_programs.BLOCKS
+    + python_programs.TENSOR
 )
 
 
 def helpers() -> dict:
     namespace: dict = {}
-    exec(python_semantics.HEADER + python_semantics.HELPERS, namespace)
+    exec(python_programs.HEADER + python_programs.HELPERS, namespace)
     return namespace
 
 
 def test_every_template_fills_within_a_few_hundred_seeds():
     unfilled = set(TEMPLATES)
     for seed in range(300):
-        builder = PythonBuilder(seed)
+        builder = PythonProgramBuilder(seed)
         builder.build()
         unfilled = {template for template in unfilled if builder.fill(template) is None}
         if not unfilled:
@@ -37,23 +37,23 @@ def test_every_template_fills_within_a_few_hundred_seeds():
 
 
 def test_two_int_placeholders_pick_two_ints():
-    builder = PythonBuilder(0)
+    builder = PythonProgramBuilder(0)
     builder.env = {"count_": 3, "n0": 5}
     assert builder.fill("$a + $b") in ("count_ + n0", "n0 + count_")
 
 
 def test_an_empty_set_has_only_the_set_kind():
-    assert _kinds(set()) == {"set"}
+    assert _value_kinds(set()) == {"set"}
 
 
 def test_sets_of_ints_reach_no_template_that_iterates_them():
-    assert _kinds({3, 1, 2}) == {"set"}
-    assert _kinds(frozenset({3, 1, 2})) == {"set", "hashable"}
+    assert _value_kinds({3, 1, 2}) == {"set"}
+    assert _value_kinds(frozenset({3, 1, 2})) == {"set", "hashable"}
 
 
 def test_kinds_of_a_set_that_cannot_sort_its_elements():
     namespace = helpers()
-    assert _kinds(namespace["MySet"]([1, namespace["SubBox"](2)])) == {"set"}
+    assert _value_kinds(namespace["MySet"]([1, namespace["SubBox"](2)])) == {"set"}
 
 
 def test_a_set_that_cannot_sort_its_elements_is_returnable():
@@ -71,8 +71,8 @@ def test_functions_are_no_values_of_any_kind():
     def local():
         return 1
 
-    assert _kinds(local) == set()
-    assert _kinds(lambda: 1) == set()
+    assert _value_kinds(local) == set()
+    assert _value_kinds(lambda: 1) == set()
 
 
 @pytest.mark.parametrize(
@@ -80,7 +80,7 @@ def test_functions_are_no_values_of_any_kind():
     ["nums_ *= 8", "data['name'] = data['name'] * 8", "data['t'] = torch.cat([data.get('t', x)] * 8)"],
 )
 def test_a_statement_whose_values_grow_across_calls_is_rejected(line):
-    builder = PythonBuilder(0)
+    builder = PythonProgramBuilder(0)
     builder.data = {"nums": [1, 2, 3], "name": "abc"}
     bindings = ["nums_ = data['nums']"]
     assert builder.execute(bindings + ["n0 = len(nums_)"]) is not None

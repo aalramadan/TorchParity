@@ -4,12 +4,12 @@ from pathlib import Path
 import torch
 from torch._dynamo import register_backend
 
-from torchparity.configs import CONFIGS, Config
+from torchparity.compile_configs import CONFIGS, Config
 from torchparity.findings import signature
 from torchparity.reduce import Reducer, Target, error_key, keeps_target, leaf_type, literal_inputs, path_section
-from torchparity.tensors import TensorFactory
+from torchparity.tensor_inputs import TensorFactory
 from torchparity.triage import primary_target
-from torchparity.worker import handle
+from torchparity.worker import run_job
 
 PROGRAM = """import torch
 
@@ -125,7 +125,7 @@ class InlinePool:
     def run(self, jobs, on_result):
         for job in jobs:
             self.devices.append(job["device"])
-            on_result(handle({**job, "device": "cpu"}, current=_scratch()))
+            on_result(run_job({**job, "device": "cpu"}, current=_scratch()))
 
     def close(self):
         pass

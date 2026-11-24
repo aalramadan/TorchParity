@@ -6,9 +6,9 @@ from test_reduce import RAISES_EAGERLY, InlinePool, mismatch_target, use_backend
 from torch._dynamo import register_backend
 
 from torchparity import triage as triage_module
-from torchparity.configs import CONFIGS, Config
+from torchparity.compile_configs import CONFIGS, Config
 from torchparity.triage import check_with_build, primary_target, triage
-from torchparity.worker import handle
+from torchparity.worker import run_job
 
 GRADIENT_SIN = """import torch
 
@@ -57,7 +57,7 @@ def test_triage_localizes_a_compile_error_and_judges_the_job_of_the_other_device
     use_backend(monkeypatch, "refuses")
     monkeypatch.setattr(triage_module, "LOCALIZATION", ("eager", "refuses"))
     job = {"id": 0, "source": GRADIENT_SIN, "device": "cpu", "configs": ["refuses"]}
-    target = primary_target(handle(job, Path(tempfile.mkdtemp()) / "current.py")["verdict"])
+    target = primary_target(run_job(job, Path(tempfile.mkdtemp()) / "current.py")["verdict"])
     assert target is not None and target.kind.startswith("error:")
     pool = InlinePool()
     report = triage(GRADIENT_SIN, target, pool)

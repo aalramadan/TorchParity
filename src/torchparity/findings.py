@@ -4,10 +4,10 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from torchparity.pool import WorkerPool
 from torchparity.reduce import Reducer
-from torchparity.report import render_repro
+from torchparity.repro_script import render_repro
 from torchparity.triage import primary_target, triage
+from torchparity.worker_pool import WorkerPool
 
 
 def finding_folders(run: Path) -> list[Path]:
@@ -100,7 +100,7 @@ def reduce_run(
     return done
 
 
-def groups(run: Path) -> list[dict]:
+def group_findings(run: Path) -> list[dict]:
     """Group the reduced findings of a run by configuration, kind, path section, and the calls of fn."""
     grouped: dict[tuple, list[str]] = defaultdict(list)
     calls_of: dict[tuple, str] = {}
@@ -138,7 +138,7 @@ def triage_groups(run: Path, workers: int, builds: dict[str, str], timeout: floa
     pool = WorkerPool(workers, run / "triage-workers", timeout, recycle=200)
     reports = []
     try:
-        for group in groups(run):
+        for group in group_findings(run):
             folder = run / group["folders"][0]
             if (folder / "triage.json").exists():
                 reports.append(json.loads((folder / "triage.json").read_text()))
@@ -160,5 +160,5 @@ def triage_groups(run: Path, workers: int, builds: dict[str, str], timeout: floa
             )
     finally:
         pool.close()
-    (run / "groups.json").write_text(json.dumps(groups(run), indent=2) + "\n")
+    (run / "groups.json").write_text(json.dumps(group_findings(run), indent=2) + "\n")
     return reports

@@ -1,7 +1,7 @@
 import torch
 
-from torchparity.program import load_module, unload_module
-from torchparity.tensors import TensorFactory
+from torchparity.program_loader import load_module, unload_module
+from torchparity.tensor_inputs import TensorFactory
 from torchparity.validation import fixed_issue_programs, print_validation, validate
 
 MISMATCHED = """

@@ -4,9 +4,9 @@ from pathlib import Path
 
 import torch
 
-from torchparity.configs import resolve
-from torchparity.execute import check_program
-from torchparity.program import Program
+from torchparity.check_program import check_program
+from torchparity.compile_configs import resolve_configs
+from torchparity.program_loader import Program
 
 FIXED_ISSUES = Path(__file__).parent / "fixed_issues"
 
@@ -36,7 +36,7 @@ def validate(folder: Path = FIXED_ISSUES, issues: set[int] | None = None) -> dic
         if device == "cuda" and not torch.cuda.is_available():
             rows.append({"issue": facts["issue"], "flagged": None, "status": "no GPU"})
             continue
-        configs = resolve([facts.get("config", "inductor")], device)
+        configs = resolve_configs([facts.get("config", "inductor")], device)
         if not configs:
             rows.append({"issue": facts["issue"], "flagged": None, "status": "skipped"})
             continue

@@ -3,7 +3,7 @@ import json
 from test_reduce import InlinePool, use_backend
 
 from torchparity import findings
-from torchparity.findings import cluster_key, groups, reduce_run, signature
+from torchparity.findings import cluster_key, group_findings, reduce_run, signature
 
 SIN = "import torch\n\ndef fn(a0):\n    v0 = a0.sin()\n    return (v0,)\n\ndef inputs(T):\n    return (T.randn(3),)\n"
 COS = SIN.replace("sin", "cos")
@@ -83,17 +83,17 @@ def test_reduce_run_writes_a_standalone_script_beside_each_reduced_program(tmp_p
     assert "result[0]['out'][0]" in capsys.readouterr().out
 
 
-def test_groups_merge_reductions_that_call_the_same_functions(tmp_path):
+def test_group_findings_merge_reductions_that_call_the_same_functions(tmp_path):
     for name, extra in (("a", ""), ("b", "    v1 = a0 + 2\n")):
         folder = add_finding(tmp_path, name, SIN)
         reduced = SIN.replace("    return", extra + "    return")
         (folder / "reduced.py").write_text(reduced)
         record = {"reproduced": True, "config": "sin_wrong", "kind": "value", "signature": signature(reduced)}
         (folder / "reduced.json").write_text(json.dumps(record))
-    assert [g["count"] for g in groups(tmp_path)] == [2]
+    assert [g["count"] for g in group_findings(tmp_path)] == [2]
 
 
-def test_groups_merge_compile_errors_with_the_same_message_whatever_fn_calls(tmp_path):
+def test_group_findings_merge_compile_errors_with_the_same_message_whatever_fn_calls(tmp_path):
     error = "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
     for name, source in (("a", SIN), ("b", COS)):
         folder = tmp_path / "errors" / name
@@ -107,6 +107,6 @@ def test_groups_merge_compile_errors_with_the_same_message_whatever_fn_calls(tmp
         }
         (folder / "verdict.json").write_text(json.dumps(failed))
         (folder / "reduced.json").write_text(json.dumps({"reproduced": True}))
-    found = groups(tmp_path)
+    found = group_findings(tmp_path)
     assert [g["count"] for g in found] == [2]
     assert found[0]["signature"]

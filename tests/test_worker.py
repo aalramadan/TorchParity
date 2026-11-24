@@ -1,5 +1,5 @@
-from torchparity.pool import WorkerPool
 from torchparity.worker import _cuda_failed
+from torchparity.worker_pool import WorkerPool
 
 CUDA_FAILURE = """import torch
 

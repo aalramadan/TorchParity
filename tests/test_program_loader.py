@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from torchparity.program import Program, build_target, load_module, unload_module
+from torchparity.program_loader import Program, build_target, load_module, unload_module
 
 SOURCE = "COUNT = [0]\n\ndef fn(x):\n    COUNT[0] += 1\n    return x\n"
 

@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 import torch
 
-from torchparity.tensors import TensorFactory
+from torchparity.tensor_inputs import TensorFactory
 
 KEEP_NAMES = {"fn", "inputs", "scenario", "make_data", "build", "Model", "GRAD", "CALLS", "PROBE"}
 DRAWS = ("randn", "rand", "randint", "special", "mask", "perm")
@@ -196,7 +196,7 @@ class Reducer:
                 candidates = []
                 for start in range(0, count, size):
                     trial = copy.deepcopy(tree)
-                    trial_body = _required(trial, function).body
+                    trial_body = _required_function(trial, function).body
                     del trial_body[start : start + size]
                     if not trial_body:
                         trial_body.append(ast.Pass())
@@ -215,7 +215,7 @@ class Reducer:
 
     def unwrapped(self, tree: ast.Module, function: str, index: int) -> list[str]:
         """Return candidates that replace a compound statement by one of its blocks."""
-        statement = _required(tree, function).body[index]
+        statement = _required_function(tree, function).body[index]
         blocks = []
         for field in ("body", "orelse", "finalbody"):
             block = getattr(statement, field, None)
@@ -228,7 +228,7 @@ class Reducer:
             if block is getattr(statement, "body", None) and isinstance(statement, ast.FunctionDef):
                 continue
             trial = copy.deepcopy(tree)
-            _required(trial, function).body[index : index + 1] = copy.deepcopy(block)
+            _required_function(trial, function).body[index : index + 1] = copy.deepcopy(block)
             out.append(ast.unparse(trial) + "\n")
         return out
 
@@ -243,9 +243,9 @@ class Reducer:
             candidates = []
             for path in _tuple_paths(body[-1].value):
                 trial = copy.deepcopy(tree)
-                last = _required(trial, "fn").body[-1]
+                last = _required_function(trial, "fn").body[-1]
                 assert isinstance(last, ast.Return) and isinstance(last.value, ast.Tuple)
-                container = _follow(last.value, path[:-1])
+                container = _tuple_at_path(last.value, path[:-1])
                 if len(container.elts) <= 1 and not path[:-1]:
                     continue
                 del container.elts[path[-1]]
@@ -262,7 +262,7 @@ class Reducer:
             tree = ast.parse(current)
             candidates = []
             for function in ("scenario", "make_data"):
-                node = _function(tree, function)
+                node = _top_level_function(tree, function)
                 if node is None:
                     continue
                 literals = [n for n in ast.walk(node) if isinstance(n, (ast.Tuple, ast.List, ast.Dict))]
@@ -272,7 +272,7 @@ class Reducer:
                         trial = copy.deepcopy(tree)
                         target = [
                             n
-                            for n in ast.walk(_required(trial, function))
+                            for n in ast.walk(_required_function(trial, function))
                             if isinstance(n, (ast.Tuple, ast.List, ast.Dict))
                         ][li]
                         if isinstance(target, ast.Dict):
@@ -289,8 +289,8 @@ class Reducer:
     def unused_inputs(self, source: str) -> str:
         """Remove parameters of fn that its body never reads, with their lines in inputs."""
         tree = ast.parse(source)
-        fn = _function(tree, "fn")
-        inputs = _function(tree, "inputs")
+        fn = _top_level_function(tree, "fn")
+        inputs = _top_level_function(tree, "inputs")
         if fn is None or inputs is None or not isinstance(inputs.body[-1], ast.Return):
             return source
         used = {n.id for stmt in fn.body for n in ast.walk(stmt) if isinstance(n, ast.Name)}
@@ -299,7 +299,7 @@ class Reducer:
         if not unused:
             return source
         trial = copy.deepcopy(tree)
-        tfn, tin = _required(trial, "fn"), _required(trial, "inputs")
+        tfn, tin = _required_function(trial, "fn"), _required_function(trial, "inputs")
         keep = [i for i, p in enumerate(params) if p not in unused]
         tfn.args.args = [tfn.args.args[i] for i in keep]
         last = tin.body[-1]
@@ -329,7 +329,7 @@ class Reducer:
         while changed:
             changed = False
             tree = ast.parse(current)
-            inputs = _function(tree, "inputs") or _function(tree, "scenario")
+            inputs = _top_level_function(tree, "inputs") or _top_level_function(tree, "scenario")
             if inputs is None:
                 return current
             sizes = [
@@ -369,7 +369,7 @@ class Reducer:
                 if not names or names & KEEP_NAMES:
                     continue
                 rest = ast.unparse(ast.Module(tree.body[:i] + tree.body[i + 1 :], []))
-                if any(_uses(rest, name) for name in names):
+                if any(_mentions_name(rest, name) for name in names):
                     continue
                 candidate = rest + "\n"
                 if self.first_failing(current, [candidate]) == candidate:
@@ -379,7 +379,7 @@ class Reducer:
         return current
 
 
-class _Recorder(TensorFactory):
+class _DrawRecorder(TensorFactory):
     def __init__(self):
         super().__init__("cpu")
         self.drawn: list[torch.Tensor] = []
@@ -392,7 +392,7 @@ class _Recorder(TensorFactory):
 def literal_inputs(source: str, limit: int = 64) -> str:
     """Replace the random inputs of a program by the literal values they draw, when each draw is small."""
     tree = ast.parse(source)
-    inputs = _function(tree, "inputs")
+    inputs = _top_level_function(tree, "inputs")
     if inputs is None:
         return source
     calls = [
@@ -404,7 +404,7 @@ def literal_inputs(source: str, limit: int = 64) -> str:
         and n.func.attr in (*DRAWS, "tensor")
     ]
     namespace: dict = {}
-    recorder = _Recorder()
+    recorder = _DrawRecorder()
     try:
         exec(compile(source, "<literal>", "exec"), namespace)
         torch.manual_seed(0)
@@ -418,7 +418,7 @@ def literal_inputs(source: str, limit: int = 64) -> str:
         if drawn.numel() == 0:
             text = f"T.randn({', '.join(str(n) for n in drawn.shape)}, dtype={drawn.dtype}"
         else:
-            text = f"T.tensor({_literal(drawn.tolist())}, dtype={drawn.dtype}"
+            text = f"T.tensor({_python_literal(drawn.tolist())}, dtype={drawn.dtype}"
         text += f", requires_grad={ast.unparse(grad.value)})" if grad is not None else ")"
         replacement = ast.parse(text, mode="eval").body
         assert isinstance(replacement, ast.Call)
@@ -438,9 +438,9 @@ def _calls_in_order(node: ast.AST) -> list[ast.Call]:
     return found
 
 
-def _literal(value) -> str:
+def _python_literal(value) -> str:
     if isinstance(value, list):
-        return "[" + ", ".join(_literal(v) for v in value) + "]"
+        return "[" + ", ".join(_python_literal(v) for v in value) + "]"
     if isinstance(value, float):
         if math.isnan(value):
             return "float('nan')"
@@ -449,22 +449,22 @@ def _literal(value) -> str:
     return repr(value)
 
 
-def _function(tree: ast.Module, name: str) -> ast.FunctionDef | None:
+def _top_level_function(tree: ast.Module, name: str) -> ast.FunctionDef | None:
     for stmt in tree.body:
         if isinstance(stmt, ast.FunctionDef) and stmt.name == name:
             return stmt
     return None
 
 
-def _required(tree: ast.Module, name: str) -> ast.FunctionDef:
-    function = _function(tree, name)
+def _required_function(tree: ast.Module, name: str) -> ast.FunctionDef:
+    function = _top_level_function(tree, name)
     if function is None:
         raise KeyError(name)
     return function
 
 
 def _function_body(tree: ast.Module, name: str) -> list | None:
-    function = _function(tree, name)
+    function = _top_level_function(tree, name)
     return None if function is None else function.body
 
 
@@ -477,7 +477,7 @@ def _tuple_paths(node: ast.Tuple, prefix: tuple = ()) -> list[tuple]:
     return paths
 
 
-def _follow(node: ast.Tuple, path: tuple) -> ast.Tuple:
+def _tuple_at_path(node: ast.Tuple, path: tuple) -> ast.Tuple:
     for i in path:
         node = node.elts[i]
     return node
@@ -507,5 +507,5 @@ def _defined_names(stmt: ast.stmt) -> set[str]:
     return set()
 
 
-def _uses(text: str, name: str) -> bool:
+def _mentions_name(text: str, name: str) -> bool:
     return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(ast.parse(text)))

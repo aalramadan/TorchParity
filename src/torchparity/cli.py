@@ -6,11 +6,11 @@ from pathlib import Path
 
 import torch
 
-from torchparity.configs import resolve
-from torchparity.execute import check_program
-from torchparity.findings import groups, reduce_run, triage_groups
+from torchparity.check_program import check_program
+from torchparity.compile_configs import resolve_configs
+from torchparity.findings import group_findings, reduce_run, triage_groups
 from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices
-from torchparity.program import Program
+from torchparity.program_loader import Program
 from torchparity.validation import print_validation, validate
 
 
@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.program.is_file():
             parser.error(f"no such program file: {args.program}")
         try:
-            configs = resolve([n for n in args.configs.split(",") if n], args.device)
+            configs = resolve_configs([n for n in args.configs.split(",") if n], args.device)
         except ValueError as exc:
             parser.error(str(exc))
         verdict = check_program(
@@ -116,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         reduce_run(args.run, args.workers, args.limit, per_cluster=args.per_cluster)
         return 0
     if args.command == "groups":
-        for g in groups(args.run):
+        for g in group_findings(args.run):
             print(f"{g['count']:4d}  {g['config']}  {g['kind']}  {g['section'] or '-'}  {g['folders'][0]}")
             print("      " + g["signature"].replace("\n", "\n      "))
         return 0

@@ -7,10 +7,10 @@ from pathlib import Path
 
 from torch._inductor.runtime.cache_dir_utils import default_cache_dir
 
-from torchparity.configs import resolve
-from torchparity.execute import check_program
+from torchparity.check_program import check_program
+from torchparity.compile_configs import resolve_configs
 from torchparity.generators import generate
-from torchparity.program import Program
+from torchparity.program_loader import Program
 
 MAX_RESIDENT_MB = float(os.environ.get("TORCHPARITY_MAX_RESIDENT_MB", "2000"))
 CUDA_FAILURES = ("CUDA error", "CUDA driver error", "CUDA out of memory", "AcceleratorError")
@@ -34,7 +34,7 @@ def serve(conn, folder: str, current: str, tmp: str) -> None:
             return
         if job is None:
             return
-        result = handle(job, Path(current))
+        result = run_job(job, Path(current))
         broken = result["verdict"]["status"] == "generator-error" or _cuda_failed(result["verdict"])
         result["recycle"] = broken or _resident_mb() > MAX_RESIDENT_MB
         conn.send(result)
@@ -55,7 +55,7 @@ def _resident_mb() -> float:
     return pages * os.sysconf("SC_PAGE_SIZE") / 2**20
 
 
-def handle(job: dict, current: Path) -> dict:
+def run_job(job: dict, current: Path) -> dict:
     """Generate the program of a job if needed, save it, check it, and return the result."""
     start = time.perf_counter()
     result = {"id": job["id"], "family": job.get("family"), "seed": job.get("seed"), "device": job["device"]}
@@ -68,7 +68,7 @@ def handle(job: dict, current: Path) -> dict:
         result["name"] = program.name
         current.write_text(program.source)
         names = job.get("configs") or program.meta.get("configs") or ["inductor"]
-        configs = resolve(names, job["device"])
+        configs = resolve_configs(names, job["device"])
         if job.get("inference"):
             configs = [replace(config, inference=True) for config in configs]
         verdict = check_program(

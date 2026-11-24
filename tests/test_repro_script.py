@@ -2,16 +2,16 @@ import subprocess
 import sys
 
 import torch
-from test_execute import NON_LEAF_GRAD, grad_scaled_backend
+from test_check_program import NON_LEAF_GRAD, grad_scaled_backend
 from test_reduce import use_backend
 from test_triage import detaches
 from torch._dynamo import register_backend
 
-from torchparity.configs import CONFIGS, Config, resolve
-from torchparity.execute import check_program, seed_everything
-from torchparity.program import Program, load_module
-from torchparity.report import compile_call, render_repro
-from torchparity.tensors import TensorFactory
+from torchparity.check_program import check_program, seed_everything
+from torchparity.compile_configs import CONFIGS, Config, resolve_configs
+from torchparity.program_loader import Program, load_module
+from torchparity.repro_script import compile_call, render_repro
+from torchparity.tensor_inputs import TensorFactory
 from torchparity.validation import fixed_issue_programs
 
 PROGRAM = """import torch
@@ -188,7 +188,7 @@ def test_rendered_default_program_shows_alias_and_requires_grad_differences(monk
 
 def test_rendered_default_program_ignores_differences_that_torchparity_accepts(monkeypatch, capsys):
     use_backend(monkeypatch, "nudges")
-    assert check_program(Program(NEAR), "cpu", resolve(["nudges"], "cpu")).status == "ok"
+    assert check_program(Program(NEAR), "cpu", resolve_configs(["nudges"], "cpu")).status == "ok"
     run_in_process(render_repro(NEAR, "nudges", "cpu"))
     assert capsys.readouterr().out == ""
 

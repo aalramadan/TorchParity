@@ -12,7 +12,7 @@ def calls(monkeypatch):
     monkeypatch.setattr(cli, "campaign", lambda *args: seen.append(("campaign", args)))
     monkeypatch.setattr(cli, "reduce_run", lambda *args, **kwargs: seen.append(("reduce", args)))
     monkeypatch.setattr(cli, "triage_groups", lambda *args: seen.append(("triage", args)))
-    monkeypatch.setattr(cli, "groups", lambda run: seen.append(("groups", run)) or [])
+    monkeypatch.setattr(cli, "group_findings", lambda run: seen.append(("groups", run)) or [])
     return seen
 
 
@@ -82,7 +82,7 @@ def test_groups_prints_the_configuration_and_section_of_each_group(tmp_path, mon
         "count": 2,
         "folders": ["findings/tensor-cpu-7", "findings/tensor-cpu-9"],
     }
-    monkeypatch.setattr(cli, "groups", lambda run: [group])
+    monkeypatch.setattr(cli, "group_findings", lambda run: [group])
     (tmp_path / "results.jsonl").write_text("")
     assert main(["groups", str(tmp_path)]) == 0
     first = capsys.readouterr().out.splitlines()[0].split()
