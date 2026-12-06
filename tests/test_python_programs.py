@@ -1,7 +1,8 @@
 import pytest
 
+from torchparity.found_bugs import TEMPLATES_VARIABLE
 from torchparity.generators import python_programs
-from torchparity.generators.python_programs import PythonProgramBuilder, _returnable, _value_kinds
+from torchparity.generators.python_programs import PythonProgramBuilder, _returnable, _value_kinds, generate
 
 TEMPLATES = (
     python_programs.INT_EXPR
@@ -89,3 +90,10 @@ def test_a_statement_whose_values_grow_across_calls_is_rejected(line):
 
 def test_no_template_puts_new_objects_into_a_list():
     assert not [template for template in TEMPLATES if "[Box(" in template]
+
+
+def test_templates_of_found_bugs_appear_only_when_their_bug_is_switched_on(monkeypatch):
+    monkeypatch.delenv(TEMPLATES_VARIABLE, raising=False)
+    assert not any("popitem()" in generate(seed, "cpu").source for seed in range(150))
+    monkeypatch.setenv(TEMPLATES_VARIABLE, "popitem-second-call")
+    assert any("popitem()" in generate(seed, "cpu").source for seed in range(150))

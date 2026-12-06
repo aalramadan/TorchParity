@@ -1,9 +1,18 @@
 import json
 
-from test_reduce import InlinePool, use_backend
+from test_reduce import SEGFAULTS, CrashingPool, InlinePool, use_backend
 
 from torchparity import findings
-from torchparity.findings import cluster_key, group_findings, reduce_run, signature
+from torchparity.findings import (
+    NOT_REPEATED,
+    PER_GROUP,
+    SAME_GROUP,
+    cluster_key,
+    finding_folders,
+    group_findings,
+    reduce_plan,
+    reduce_run,
+)
 
 SIN = "import torch\n\ndef fn(a0):\n    v0 = a0.sin()\n    return (v0,)\n\ndef inputs(T):\n    return (T.randn(3),)\n"
 COS = SIN.replace("sin", "cos")
@@ -55,12 +64,12 @@ def test_cluster_key_follows_the_difference_that_the_reducer_targets():
     assert key is not None and key[:2] == ("inductor", "nonfinite")
 
 
-def test_reduce_run_spends_the_cluster_budget_only_on_reproduced_findings(tmp_path, monkeypatch):
+def test_reduce_run_spends_the_group_budget_only_on_reproduced_findings(tmp_path, monkeypatch):
     use_backend(monkeypatch, "sin_wrong")
     inline_pool(monkeypatch)
     add_finding(tmp_path, "a-flaky", COS)
     real = add_finding(tmp_path, "b-real", SIN)
-    reduce_run(tmp_path, workers=1, per_cluster=1)
+    reduce_run(tmp_path, workers=1, per_group=1)
     assert json.loads((real / "reduced.json").read_text())["reproduced"]
 
 
@@ -80,15 +89,16 @@ def test_reduce_run_writes_a_standalone_script_beside_each_reduced_program(tmp_p
     reduce_run(tmp_path, workers=1)
     capsys.readouterr()
     exec(compile((folder / "repro.py").read_text(), "repro.py", "exec"), {"__name__": "__main__"})
-    assert "result[0]['out'][0]" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "uncompiled result[0]:" in printed and "largest difference: 1.0" in printed
 
 
-def test_group_findings_merge_reductions_that_call_the_same_functions(tmp_path):
+def test_group_findings_merge_reductions_that_kept_different_incidental_statements(tmp_path):
     for name, extra in (("a", ""), ("b", "    v1 = a0 + 2\n")):
         folder = add_finding(tmp_path, name, SIN)
         reduced = SIN.replace("    return", extra + "    return")
         (folder / "reduced.py").write_text(reduced)
-        record = {"reproduced": True, "config": "sin_wrong", "kind": "value", "signature": signature(reduced)}
+        record = {"reproduced": True, "config": "sin_wrong", "kind": "value"}
         (folder / "reduced.json").write_text(json.dumps(record))
     assert [g["count"] for g in group_findings(tmp_path)] == [2]
 
@@ -109,4 +119,66 @@ def test_group_findings_merge_compile_errors_with_the_same_message_whatever_fn_c
         (folder / "reduced.json").write_text(json.dumps({"reproduced": True}))
     found = group_findings(tmp_path)
     assert [g["count"] for g in found] == [2]
-    assert found[0]["signature"]
+    assert found[0]["stage"] == "Dynamo" and "Unknown format code" in found[0]["cause"]
+
+
+def test_finding_folders_skip_a_damaged_verdict_and_name_it(tmp_path, capsys):
+    add_finding(tmp_path, "a", SIN)
+    damaged = add_finding(tmp_path, "b", SIN)
+    (damaged / "verdict.json").write_text('{"status": "mism')
+    assert [f.name for f in finding_folders(tmp_path)] == ["a"]
+    assert str(damaged / "verdict.json") in capsys.readouterr().err
+
+
+def test_reduce_run_reduces_a_saved_crash_and_groups_it_by_its_innermost_frames(tmp_path, monkeypatch):
+    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: CrashingPool())
+    monkeypatch.setattr(findings, "crash_frames", lambda source, target: ["_ops.py:__call__", "wrappers.py:forward"])
+    folder = tmp_path / "crashes" / "tensor-cpu-198"
+    folder.mkdir(parents=True)
+    (folder / "program.py").write_text(SEGFAULTS)
+    crashed = {"status": "crash", "device": "cpu", "findings": [], "eager_error": "worker exit code -11"}
+    (folder / "verdict.json").write_text(json.dumps(crashed))
+    record = {"config": "aot_eager", "signal": "SIGSEGV", "exit": -11, "frames": ["_ops.py:__call__"], "runs": {}}
+    (folder / "crash.json").write_text(json.dumps(record))
+    assert [d["folder"] for d in reduce_run(tmp_path, workers=1)] == ["tensor-cpu-198"]
+    assert "a1 * 2" not in (folder / "reduced.py").read_text()
+    [group] = group_findings(tmp_path)
+    assert group["kind"] == "crash:SIGSEGV" and group["folders"] == ["crashes/tensor-cpu-198"]
+    assert group["cause"].startswith("_ops.py:__call__")
+
+
+def test_group_findings_list_new_groups_first_and_name_bugs_found_before(tmp_path):
+    format_spec = "import torch\n\ndef fn(x, n):\n    return (x + 1, format(n, 'b'))\n"
+    for name, source, detail in (("a", format_spec, "uncompiled '1010', compiled '10'"), ("b", SIN, RMSE)):
+        folder = add_finding(tmp_path, name, source)
+        kind = "python" if "format" in source else "value"
+        found = verdict(("eager", mismatch("[0]['out'][1]", kind, detail)))
+        (folder / "verdict.json").write_text(json.dumps(found))
+        (folder / "reduced.py").write_text(source)
+        (folder / "reduced.json").write_text(json.dumps({"reproduced": True}))
+    groups = group_findings(tmp_path)
+    assert [g["bug"] for g in groups] == [None, "format-spec"]
+    assert groups[1]["title"].startswith("format(value, spec)")
+
+
+def test_reduce_run_keeps_a_finding_whose_first_check_fails_and_retries_it_once_in_the_next_run(tmp_path, monkeypatch):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    folder = add_finding(tmp_path, "flaky", COS)
+    reduce_run(tmp_path, workers=1)
+    first = json.loads((folder / "reduced.json").read_text())
+    assert first["reason"] == NOT_REPEATED and first["retry"]
+    reduce_run(tmp_path, workers=1)
+    assert not json.loads((folder / "reduced.json").read_text())["retry"]
+    assert reduce_plan(tmp_path, None, PER_GROUP) == ([], [])
+
+
+def test_reduce_run_marks_findings_beyond_the_group_budget_and_all_reduces_them(tmp_path, monkeypatch, capsys):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    for name in ("a", "b", "c"):
+        add_finding(tmp_path, name, SIN)
+    assert len(reduce_run(tmp_path, workers=2)) == 2
+    assert json.loads((tmp_path / "findings" / "c" / "reduced.json").read_text())["reason"] == SAME_GROUP
+    assert "left 1 findings of the same groups unreduced (c); --all reduces them" in capsys.readouterr().out
+    assert [d["folder"] for d in reduce_run(tmp_path, workers=2, per_group=None)] == ["c"]

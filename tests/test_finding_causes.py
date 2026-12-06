@@ -1,0 +1,104 @@
+import json
+
+from test_findings import SIN, add_finding
+
+from torchparity.finding_causes import differing_call, first_stage, normalized_exception, path_tokens
+from torchparity.findings import group_findings
+from torchparity.reduce import Target
+
+DEFAULT = """import torch
+
+def fn(a0, a1):
+    v0 = a0.sin()
+    v1 = a1 * 2
+    a1.add_(1)
+    return (v1, v0)
+"""
+
+SCENARIO = """class WithMeter:
+
+    def __init__(self, value):
+        self.value = value
+
+def fn(x, data):
+    count_ = data['count']
+    n1 = len(data)
+    n5 = max(n1, count_)
+    n8 = WithMeter(n5)
+    return ((n8,),)
+
+def scenario(f, T):
+    x = T.randn(1)
+    data = {'count': -2}
+    observed = [T.snap(f(x, data)), T.snap(data)]
+    data['count'] = float(data['count']) / 2
+    observed += [T.snap(f(x, data)), T.snap(data)]
+    return observed
+"""
+
+
+def test_path_tokens_split_indices_keys_and_attributes():
+    assert path_tokens("[6][1]['a'][0].value") == [6, 1, "a", 0, ".value"]
+
+
+def test_differing_call_follows_a_returned_name_to_the_call_that_made_it():
+    assert differing_call(DEFAULT, "[0]['out'][1]") == "sin"
+    assert differing_call(DEFAULT, "[0]['out'][0]") == "Mult"
+    assert differing_call(DEFAULT, "[0]['args'][1]") == "add_"
+
+
+def test_differing_call_follows_a_constructor_attribute_into_the_argument_that_set_it():
+    assert differing_call(SCENARIO, "[2][0][0].value") == "max"
+
+
+def test_normalized_exception_ignores_quoted_names_and_numbers_but_keeps_the_raising_frame():
+    code_f = {"type": "ValueError", "message": "Unknown format code 'f' for object of type 'str'", "where": "lazy.py:x"}
+    code_d = {**code_f, "message": "Unknown format code 'd' for object of type 'str'"}
+    assert normalized_exception(code_f) == normalized_exception(code_d)
+    box = {"type": "AttributeError", "message": "'Box' object has no attribute 'value'", "where": "p_1.py:__hash__"}
+    sub = {**box, "message": "'SubBox' object has no attribute 'value'"}
+    assert normalized_exception(box) == normalized_exception(sub)
+    pow_cause = {"type": "RuntimeError", "message": "Expected cond to be True, but got False.", "where": "a.py:f"}
+    isqrt = {"type": "TypeError", "message": "'SymFloat' object cannot be interpreted as an integer", "where": "b.py:g"}
+    assert normalized_exception(pow_cause) != normalized_exception(isqrt)
+
+
+def test_first_stage_is_the_earliest_configuration_that_shows_the_same_kind():
+    difference = {"path": "[0]['out'][0]", "kind": "python", "severity": "gross", "detail": "d"}
+    verdict = {
+        "findings": [
+            {"config": "inductor", "kind": "mismatch", "mismatches": [difference]},
+            {"config": "eager", "kind": "mismatch", "mismatches": [difference]},
+        ]
+    }
+    assert first_stage(verdict, Target("inductor", "cpu", "python", True, "out", "")) == "Dynamo"
+
+
+def test_groups_keep_apart_errors_with_one_message_and_two_causes_and_merge_one_cause_over_configs(tmp_path):
+    message = "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
+    pow_cause = {"type": "RuntimeError", "message": "Expected cond to be True", "where": "s.py:f"}
+    causes = {
+        "pow-a": (["eager"], pow_cause),
+        "pow-b": (["aot_eager", "eager"], pow_cause),
+        "isqrt": (["eager"], {"type": "TypeError", "message": "'SymFloat' object cannot be", "where": "u.py:g"}),
+    }
+    for name, (configs, cause) in causes.items():
+        folder = add_finding(tmp_path, name, SIN)
+        errors = [{"config": config, "kind": "error", "error": message} for config in configs]
+        failed = {"status": "error", "device": "cpu", "findings": errors}
+        (folder / "verdict.json").write_text(json.dumps(failed))
+        (folder / "reduced.py").write_text(SIN)
+        (folder / "reduced.json").write_text(json.dumps({"reproduced": True, "cause": cause}))
+    found = sorted((g["count"], g["stage"]) for g in group_findings(tmp_path))
+    assert found == [(1, "Dynamo"), (2, "Dynamo")]
+
+
+def test_differing_call_follows_a_one_element_tuple_into_its_element():
+    assert differing_call(SCENARIO, "[2][0]") == "WithMeter"
+
+
+def test_normalized_exception_merges_messages_that_differ_only_in_generated_file_names():
+    message = "cgndsmebzzjesh4qkqkwwqtgmjny6ewzur.main.so: file too short"
+    first = {"type": "ImportError", "message": message, "where": "a:b"}
+    second = {**first, "message": "c7vsNwi2rlgk9faibfyca3xNegu4qrjuuh.main.so: file too short"}
+    assert normalized_exception(first) == normalized_exception(second)

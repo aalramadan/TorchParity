@@ -4,6 +4,7 @@ import re
 
 import torch
 
+from torchparity.found_bugs import switched_on
 from torchparity.program_loader import Program
 from torchparity.tensor_inputs import TensorFactory
 
@@ -570,6 +571,8 @@ class TensorProgramBuilder:
         if n >= 1 and t.numel() >= 2:
             size = max(1, t.numel() // 2)
             offset = f"{x}.contiguous().storage_offset() + {t.numel() % 2}"
+            if "as-strided-offset" in switched_on():
+                offset = str(t.numel() % 2)
             options.append(f"{x}.contiguous().as_strided(({size},), (2,), {offset})")
         dims = [d for d in range(n) if t.shape[d] == 1]
         if dims:

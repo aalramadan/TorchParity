@@ -1,40 +1,61 @@
-import ast
-import json
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import Queue
 
-from torchparity.reduce import Reducer
+from torchparity.child_check import check_in_child
+from torchparity.crash_findings import crash_record, crash_target
+from torchparity.finding_causes import cause_key
+from torchparity.found_bugs import matching_bug
+from torchparity.fuzz import FINDING_FOLDERS
+from torchparity.reduce import CRASH, Reducer, Target, matching_difference
 from torchparity.repro_script import render_repro
-from torchparity.triage import primary_target, triage
+from torchparity.run_folder import read_json, write_json, write_text
+from torchparity.triage import check_with_build, primary_target, triage
 from torchparity.worker_pool import WorkerPool
 
 
 def finding_folders(run: Path) -> list[Path]:
-    """Return the finding folders of a run, gross mismatches first."""
-    folders = [
-        p for group in ("findings", "errors") for p in sorted((run / group).glob("*")) if (p / "verdict.json").exists()
-    ]
+    """Return the finding folders of a run with a readable verdict, gross mismatches first."""
+    verdicts = {
+        p: read_json(p / "verdict.json")
+        for group in FINDING_FOLDERS
+        for p in sorted((run / group).glob("*"))
+        if (p / "verdict.json").exists()
+    }
 
     def rank(folder: Path) -> tuple:
-        verdict = json.loads((folder / "verdict.json").read_text())
-        gross = any(f.get("severity") == "gross" for f in verdict.get("findings", []))
-        return (folder.parent.name != "findings", not gross, folder.name)
+        gross = any(f.get("severity") == "gross" for f in (verdicts[folder] or {}).get("findings", []))
+        return (FINDING_FOLDERS.index(folder.parent.name), not gross, folder.name)
 
-    return sorted(folders, key=rank)
+    return sorted((p for p, v in verdicts.items() if v is not None), key=rank)
 
 
-def signature(source: str) -> str:
-    """Return the sorted names of the functions and methods that fn calls, the key that groups duplicate findings."""
-    tree = ast.parse(source)
-    fn = next((s for s in tree.body if isinstance(s, ast.FunctionDef) and s.name == "fn"), tree)
-    names = set()
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            names.add(node.func.id)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            names.add(node.func.attr)
-    return ", ".join(sorted(names))
+def verdict_of(folder: Path) -> dict:
+    """Return the saved verdict of a finding folder, or an empty verdict when it is damaged."""
+    return read_json(folder / "verdict.json") or {}
+
+
+def target_of(folder: Path, verdict: dict) -> Target | None:
+    """Return what a reduction of a finding keeps: its mismatch, its compile error, or the signal of its crash."""
+    if verdict.get("status") == "crash":
+        device = verdict.get("device", "cpu")
+        return crash_target(crash_record(folder, device, verdict.get("eager_error")), device)
+    return primary_target(verdict)
+
+
+def saved_target(folder: Path, verdict: dict) -> Target | None:
+    """Return the target of a finding from its saved files alone, without rerunning a crash."""
+    if verdict.get("status") == "crash":
+        return crash_target(read_json(folder / "crash.json") or {}, verdict.get("device", "cpu"))
+    return primary_target(verdict)
+
+
+def crash_frames(source: str, target: Target) -> list[str]:
+    """Return the innermost frames of the stack of a reduced crash, rerun once in a child process."""
+    _, (result,) = check_in_child([{"source": source, "device": target.device, "config": target.config}])
+    return result.get("frames", []) if result.get("status") == "crash" else []
 
 
 def cluster_key(verdict: dict) -> tuple | None:
@@ -43,122 +64,255 @@ def cluster_key(verdict: dict) -> tuple | None:
     return None if target is None else (target.config, target.kind, target.section, target.leaf)
 
 
-def reduce_run(
-    run: Path, workers: int, limit: int | None = None, timeout: float = 300.0, per_cluster: int | None = None
-) -> list[dict]:
-    """Reduce up to limit unreduced findings of a run, with at most per_cluster reproduced ones in each cluster."""
-    pool = WorkerPool(workers, run / "reduce-workers", timeout, recycle=400)
-    done = []
-    attempts = 0
-    seen: dict[tuple | None, int] = defaultdict(int)
-    try:
-        for folder in finding_folders(run):
-            if limit is not None and attempts >= limit:
-                break
-            verdict = json.loads((folder / "verdict.json").read_text())
-            target = primary_target(verdict)
-            if target is None:
-                continue
-            key = cluster_key(verdict)
-            if (folder / "reduced.py").exists():
-                seen[key] += 1
-                continue
-            if (folder / "reduced.json").exists() or (per_cluster is not None and seen[key] >= per_cluster):
-                continue
-            attempts += 1
-            start = time.time()
-            reducer = Reducer(pool, target)
-            source = (folder / "program.py").read_text()
-            if not reducer.fails([source])[0]:
-                (folder / "reduced.json").write_text(json.dumps({"reproduced": False}) + "\n")
-                continue
-            reduced = reducer.reduce(source)
-            (folder / "reduced.py").write_text(reduced)
+PER_GROUP = 2
+NOT_REPEATED = "the first check of the reduction did not show the difference"
+SAME_GROUP = "same group, not reduced"
+
+
+def reduce_plan(
+    run: Path, limit: int | None, per_group: int | None, attempted: frozenset[Path] = frozenset()
+) -> tuple[list[tuple[Path, Target]], list[Path]]:
+    """Return the findings to reduce now with their targets, and the findings of full groups left unreduced.
+
+    A group here is the configuration, kind, section, and value type of the difference, the key known before
+    a reduction. A finding whose first check failed in an earlier run is tried once more.
+    """
+    chosen: list[tuple[Path, Target]] = []
+    skipped: list[Path] = []
+    seen: dict[tuple, int] = defaultdict(int)
+    for folder in finding_folders(run):
+        record = read_json(folder / "reduced.json")
+        verdict = verdict_of(folder)
+        target = saved_target(folder, verdict) if record is not None else target_of(folder, verdict)
+        if target is None:
+            continue
+        key = (target.config, target.kind, target.section, target.leaf)
+        if record and record.get("reproduced"):
             seen[key] += 1
-            record = {
-                "reproduced": True,
-                "config": target.config,
-                "device": target.device,
-                "kind": target.kind,
-                "gross": target.gross,
-                "section": target.section,
-                "leaf": target.leaf,
-                "checks": reducer.checks,
-                "seconds": round(time.time() - start, 1),
-                "lines": reduced.count("\n"),
-                "signature": signature(reduced),
-            }
-            (folder / "reduced.json").write_text(json.dumps(record, indent=2) + "\n")
-            (folder / "repro.py").write_text(render_repro(reduced, target.config, target.device))
-            done.append({"folder": folder.name, **record})
-            print(
-                f"reduced {folder.name}: {record['lines']} lines, {reducer.checks} checks, {record['seconds']} s",
-                flush=True,
-            )
+            continue
+        retry = record is None or record.get("reason") == SAME_GROUP or record.get("retry")
+        if not retry or folder in attempted:
+            continue
+        if per_group is not None and seen[key] >= per_group:
+            skipped.append(folder)
+            continue
+        if limit is not None and len(chosen) >= limit:
+            continue
+        seen[key] += 1
+        chosen.append((folder, target))
+    return chosen, skipped
+
+
+def reduce_run(
+    run: Path, workers: int, limit: int | None = None, timeout: float = 300.0, per_group: int | None = PER_GROUP
+) -> list[dict]:
+    """Reduce the findings of a run, one finding per worker at a time, at most per_group in each group."""
+    chosen, skipped = reduce_plan(run, limit, per_group)
+    count = max(1, min(workers, len(chosen)))
+    budget = "every finding" if per_group is None else f"at most {per_group} findings of each group"
+    print(f"reducing {len(chosen)} findings with {count} workers, {budget}", flush=True)
+    pools: Queue = Queue()
+    for i in range(count):
+        pools.put(WorkerPool(1, run / "reduce-workers" / str(i), timeout, recycle=400))
+
+    def reduce_one(job: tuple[Path, Target]) -> dict | None:
+        pool = pools.get()
+        try:
+            return reduce_finding(*job, pool)
+        finally:
+            pools.put(pool)
+
+    done: list[dict] = []
+    attempted: set[Path] = set()
+    try:
+        # A group whose chosen findings failed their first check gets the next of its findings in another round.
+        while chosen:
+            attempted |= {folder for folder, _ in chosen}
+            with ThreadPoolExecutor(count) as threads:
+                done += [d for d in threads.map(reduce_one, chosen) if d]
+            left = None if limit is None else limit - len(attempted)
+            chosen, skipped = reduce_plan(run, left, per_group, frozenset(attempted)) if left != 0 else ([], skipped)
     finally:
-        pool.close()
+        while not pools.empty():
+            pools.get().close()
+    for folder in skipped:
+        write_json(folder / "reduced.json", {"reproduced": False, "reason": SAME_GROUP})
+    if skipped:
+        names = ", ".join(f.name for f in skipped[:8]) + (f" and {len(skipped) - 8} more" if len(skipped) > 8 else "")
+        print(f"left {len(skipped)} findings of the same groups unreduced ({names}); --all reduces them", flush=True)
     return done
 
 
-def group_findings(run: Path) -> list[dict]:
-    """Group the reduced findings of a run by configuration, kind, path section, and the calls of fn."""
-    grouped: dict[tuple, list[str]] = defaultdict(list)
-    calls_of: dict[tuple, str] = {}
+def reduce_finding(folder: Path, target: Target, pool) -> dict | None:
+    """Reduce one finding with a pool, save reduced.py, reduced.json, and repro.py, and return its record."""
+    start = time.time()
+    reducer = Reducer(pool, target)
+    source = (folder / "program.py").read_text()
+    if not reducer.fails([source])[0]:
+        earlier = read_json(folder / "reduced.json") or {}
+        # A first check may fail on a busy machine; the next run tries once more before giving up.
+        write_json(folder / "reduced.json", {"reproduced": False, "reason": NOT_REPEATED, "retry": not earlier})
+        print(f"kept {folder.name} unreduced: {NOT_REPEATED}", flush=True)
+        return None
+    reduced = reducer.reduce(source)
+    write_text(folder / "reduced.py", reduced)
+    record = {
+        "reproduced": True,
+        "config": target.config,
+        "device": target.device,
+        "kind": target.kind,
+        "gross": target.gross,
+        "section": target.section,
+        "leaf": target.leaf,
+        "checks": reducer.checks,
+        "seconds": round(time.time() - start, 1),
+        "lines": reduced.count("\n"),
+        "difference": reducer.differences.get(reduced),
+    }
+    if target.kind.startswith(CRASH):
+        record["frames"] = crash_frames(reduced, target)
+    write_json(folder / "reduced.json", record)
+    path = (record["difference"] or {}).get("path", "")
+    write_text(folder / "repro.py", render_repro(reduced, target.config, target.device, path, target.kind))
+    print(f"reduced {folder.name}: {record['lines']} lines, {reducer.checks} checks, {record['seconds']} s", flush=True)
+    return {"folder": folder.name, **record}
+
+
+def complete_reductions(run: Path, workers: int = 2) -> int:
+    """Check once each reduced finding whose record lacks its difference or the innermost cause of its error.
+
+    Reductions made before the records held these facts get them here; return how many were checked.
+    """
+    pending = []
     for folder in finding_folders(run):
-        path = folder / "reduced.json"
-        if not path.exists() or not json.loads(path.read_text()).get("reproduced"):
-            continue
-        target = primary_target(json.loads((folder / "verdict.json").read_text()))
-        if target is None:
+        record = read_json(folder / "reduced.json") or {}
+        target = saved_target(folder, verdict_of(folder)) if record.get("reproduced") else None
+        if target is None or target.kind.startswith(CRASH):
             continue
         error = target.kind.startswith("error:")
-        calls = signature((folder / "reduced.py").read_text())
-        # The message and the location of a compile error already name its bug, whatever else fn calls.
-        key = (target.config, target.kind[:80] if error else target.kind, target.section, "" if error else calls)
-        grouped[key].append(f"{folder.parent.name}/{folder.name}")
-        calls_of.setdefault(key, calls)
-    out = [
+        if (error and "cause" in record) or (not error and "difference" in record):
+            continue
+        pending.append((folder, record, target))
+    if not pending:
+        return 0
+    print(f"checking {len(pending)} reduced findings once to record their difference or cause", flush=True)
+    items = [
         {
-            "backend": "dynamo" if k[0] == "eager" else k[0].split("-")[0],
-            "config": k[0],
-            "kind": k[1],
-            "section": k[2],
-            "signature": calls_of[k],
-            "count": len(v),
-            "folders": v,
+            "source": (folder / "reduced.py").read_text(),
+            "device": target.device,
+            "config": target.config,
+            "invalid_inputs": target.kind == "accepts-invalid",
         }
-        for k, v in grouped.items()
+        for folder, _, target in pending
     ]
-    out.sort(key=lambda g: -g["count"])
+    results = checks_in_children(items, workers)
+    for (folder, record, target), result in zip(pending, results, strict=True):
+        record["difference"] = matching_difference(result.get("verdict", {}), target)
+        if target.kind.startswith("error:"):
+            record["cause"] = result.get("cause")
+        write_json(folder / "reduced.json", record)
+    return len(pending)
+
+
+def checks_in_children(items: list[dict], workers: int, python_path: str = "") -> list[dict]:
+    """Check items in up to workers child processes at once and return one result per item, in order."""
+    count = max(1, min(workers, len(items)))
+    chunks = [items[i::count] for i in range(count)]
+    with ThreadPoolExecutor(count) as threads:
+        done = list(threads.map(lambda chunk: check_in_child(chunk, python_path)[1], chunks))
+    results: list[dict] = [{}] * len(items)
+    for i, found in enumerate(done):
+        for j, result in enumerate(found):
+            results[i + j * count] = result
+    return results
+
+
+def group_findings(run: Path) -> list[dict]:
+    """Group the reduced findings of a run by the stage, the kind, and the cause of their difference."""
+    grouped: dict[tuple, list[str]] = defaultdict(list)
+    first_config: dict[tuple, str] = {}
+    for folder in finding_folders(run):
+        record = read_json(folder / "reduced.json") or {}
+        if not record.get("reproduced"):
+            continue
+        verdict = verdict_of(folder)
+        target = saved_target(folder, verdict)
+        if target is None:
+            continue
+        if not record.get("difference"):
+            record["difference"] = matching_difference(verdict, target)
+        key = cause_key(verdict, target, record, (folder / "reduced.py").read_text())
+        grouped[key].append(f"{folder.parent.name}/{folder.name}")
+        first_config.setdefault(key, target.config)
+    out = []
+    for (stage, kind, cause), folders in grouped.items():
+        first = run / folders[0]
+        bug = matching_bug(verdict_of(first), (first / "reduced.py").read_text())
+        out.append(
+            {
+                "stage": stage,
+                "kind": kind,
+                "cause": cause,
+                "config": first_config[(stage, kind, cause)],
+                "count": len(folders),
+                "folders": folders,
+                "bug": bug.id if bug else None,
+                "title": bug.title if bug else None,
+            }
+        )
+    out.sort(key=lambda g: (g["bug"] is not None, -g["count"]))
     return out
 
 
-def triage_groups(run: Path, workers: int, builds: dict[str, str], timeout: float = 600.0) -> list[dict]:
-    """Triage the first finding of each group and save the result beside its reduced program."""
+def triage_groups(
+    run: Path, workers: int, builds: dict[str, str], timeout: float = 600.0, devices: tuple[str, ...] | None = None
+) -> list[dict]:
+    """Triage the first finding of each group and save the result beside its reduced program.
+
+    A group triaged before gets only the builds that its saved result lacks.
+    """
     pool = WorkerPool(workers, run / "triage-workers", timeout, recycle=200)
     reports = []
+    groups = group_findings(run)
     try:
-        for group in group_findings(run):
+        for number, group in enumerate(groups, 1):
             folder = run / group["folders"][0]
-            if (folder / "triage.json").exists():
-                reports.append(json.loads((folder / "triage.json").read_text()))
-                continue
-            verdict = json.loads((folder / "verdict.json").read_text())
-            target = primary_target(verdict)
+            saved = read_json(folder / "triage.json")
+            target = target_of(folder, verdict_of(folder))
             if target is None:
                 continue
-            report = triage((folder / "reduced.py").read_text(), target, pool, builds)
-            report.update({"folder": folder.name, "duplicates": group["folders"][1:], "count": group["count"]})
-            (folder / "triage.json").write_text(json.dumps(report, indent=2) + "\n")
+            source = (folder / "reduced.py").read_text()
+            missing = {name: path for name, path in builds.items() if name not in (saved or {}).get("builds", {})}
+            if saved is not None and not missing:
+                reports.append(saved)
+                continue
+            label = f"group {number} of {len(groups)}, {group['folders'][0]} ({group['stage']} {group['kind']})"
+            if saved is not None:
+                print(f"checking {label} on {', '.join(missing)}", flush=True)
+                for name, path in missing.items():
+                    saved["builds"][name] = check_with_build(source, target, path)
+                report = saved
+            else:
+                print(f"triaging {label}", flush=True)
+                report = triage(source, target, pool, builds, devices=devices)
+                report.update({"folder": folder.name, "duplicates": group["folders"][1:], "count": group["count"]})
+            write_json(folder / "triage.json", report)
             reports.append(report)
-            print(
-                f"triaged {folder.name}: {report['component']}, reproduced {report['reproduced']}, "
-                + ", ".join(
-                    f"{k} {'mismatch' if v.get('mismatch') else v.get('status')}" for k, v in report["builds"].items()
-                ),
-                flush=True,
-            )
+            print("  " + triage_line(report), flush=True)
     finally:
         pool.close()
-    (run / "groups.json").write_text(json.dumps(group_findings(run), indent=2) + "\n")
+    write_json(run / "groups.json", group_findings(run))
     return reports
+
+
+def triage_line(report: dict) -> str:
+    """Return one line on a triaged group: whether it repeats, its component, and each other build."""
+    builds = "; ".join(
+        f"{name} ({result.get('torch')}): {'shows it' if result.get('mismatch') else 'does not show it'}"
+        for name, result in report["builds"].items()
+    )
+    if report["reproduced"].startswith("0 "):
+        line = f"the difference no longer repeats on this build: {report['reproduced']} repeats showed it"
+    else:
+        line = f"repeats {report['reproduced']}, first shown by {report['component'] or 'no single backend'}"
+    return line + (f"; {builds}" if builds else "")

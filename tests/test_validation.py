@@ -50,3 +50,38 @@ def test_fixed_issue_program_inputs_that_require_grad_are_leaves():
             assert all(a.is_leaf for a in grads), program.name
         finally:
             unload_module(module)
+
+
+SOMETIMES = """
+import torch
+
+ISSUE = 900002
+TITLE = "a difference in some runs only"
+DEVICE = "cpu"
+CONFIG = "eager"
+UNSTABLE = True
+
+RUNS = torch.__dict__.setdefault("_validation_test_runs", [])
+
+
+def fn(x):
+    if torch.compiler.is_compiling():
+        RUNS.append(1)
+        if len(RUNS) % 2 == 0:
+            return x + 1
+    return x
+
+
+def inputs(T):
+    return (T.randn(4),)
+"""
+
+
+def test_unstable_program_is_checked_several_times_and_counts_the_flagged_runs(tmp_path, capsys):
+    (tmp_path / "issue_900002.py").write_text(SOMETIMES)
+    result = validate(tmp_path)
+    del torch._validation_test_runs
+    (row,) = result["rows"]
+    assert row["flagged"] and row["runs"].startswith("flagged ") and row["runs"].endswith(" of 5")
+    print_validation(result)
+    assert "runs)" in capsys.readouterr().out

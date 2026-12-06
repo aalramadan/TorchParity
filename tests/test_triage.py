@@ -1,13 +1,17 @@
+import json
 import tempfile
 from pathlib import Path
 
+import pytest
 import torch
 from test_reduce import RAISES_EAGERLY, InlinePool, mismatch_target, use_backend
 from torch._dynamo import register_backend
 
+from torchparity import findings
 from torchparity import triage as triage_module
 from torchparity.compile_configs import CONFIGS, Config
-from torchparity.triage import check_with_build, primary_target, triage
+from torchparity.findings import triage_groups, triage_line
+from torchparity.triage import check_with_build, localized_config, primary_target, triage
 from torchparity.worker import run_job
 
 GRADIENT_SIN = """import torch
@@ -95,3 +99,37 @@ def test_triage_localizes_an_inference_target_without_grad(monkeypatch):
     GRAD_MODES.clear()
     triage(GRADIENT_SIN, mismatch_target("frozen"), InlinePool())
     assert GRAD_MODES and not any(GRAD_MODES)
+
+
+def test_localized_config_keeps_dynamic_shapes_and_leaves_inductor_options_to_inductor():
+    base = Config("inductor-dynamic-options", dynamic=True, options=(("freezing", True),))
+    assert localized_config(base, "eager") == Config("eager", backend="eager", dynamic=True)
+    assert localized_config(base, "inductor").options == (("freezing", True),)
+
+
+def test_triage_line_says_plainly_when_a_group_no_longer_repeats():
+    report = {"reproduced": "0 of 3", "component": None, "builds": {"nightly": {"torch": "2.17", "mismatch": False}}}
+    line = triage_line(report)
+    assert line.startswith("the difference no longer repeats on this build: 0 of 3")
+    assert line.endswith("nightly (2.17): does not show it")
+
+
+def test_triage_groups_checks_a_group_triaged_before_only_on_the_new_build(tmp_path, monkeypatch):
+    folder = tmp_path / "findings" / "a"
+    folder.mkdir(parents=True)
+    (folder / "reduced.py").write_text(GRADIENT_SIN)
+    saved = {"reproduced": "3 of 3", "component": "Dynamo", "builds": {"old": {"torch": "2.16", "mismatch": True}}}
+    (folder / "triage.json").write_text(json.dumps(saved))
+    group = {"folders": ["findings/a"], "stage": "Dynamo", "kind": "value", "count": 1}
+    checked = []
+    monkeypatch.setattr(findings, "group_findings", lambda run: [group])
+    monkeypatch.setattr(findings, "target_of", lambda folder, verdict: mismatch_target("eager"))
+    monkeypatch.setattr(findings, "verdict_of", lambda folder: {})
+    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: InlinePool())
+    monkeypatch.setattr(findings, "triage", lambda *args, **kwargs: pytest.fail("the group was triaged again"))
+    monkeypatch.setattr(
+        findings, "check_with_build", lambda source, target, path: checked.append(path) or {"torch": "2.17"}
+    )
+    triage_groups(tmp_path, 1, {"old": "/old", "new": "/new"})
+    assert checked == ["/new"]
+    assert set(json.loads((folder / "triage.json").read_text())["builds"]) == {"old", "new"}

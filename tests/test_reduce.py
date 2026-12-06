@@ -1,3 +1,4 @@
+import itertools
 import tempfile
 from pathlib import Path
 
@@ -5,8 +6,16 @@ import torch
 from torch._dynamo import register_backend
 
 from torchparity.compile_configs import CONFIGS, Config
-from torchparity.findings import signature
-from torchparity.reduce import Reducer, Target, error_key, keeps_target, leaf_type, literal_inputs, path_section
+from torchparity.reduce import (
+    Reducer,
+    Target,
+    error_key,
+    keeps_target,
+    leaf_type,
+    literal_inputs,
+    matching_difference,
+    path_section,
+)
 from torchparity.tensor_inputs import TensorFactory
 from torchparity.triage import primary_target
 from torchparity.worker import run_job
@@ -201,12 +210,6 @@ def test_error_key_keeps_the_file_of_the_error_location():
     assert error_key(first) != error_key(first.replace("graph.py:1113", "_meta_registrations.py:780"))
 
 
-def test_signature_ignores_names_and_constants():
-    a = "def fn(x, data):\n    n0 = x.sum() + 3\n    return n0\n"
-    b = "def fn(y, other):\n    n7 = y.sum() + 9\n    return n7\n"
-    assert signature(a) == signature(b)
-
-
 def test_leaf_type_of_a_tensor_difference_is_its_dtype():
     assert leaf_type({"kind": "value", "detail": "RMSE against float64", "dtype": "bfloat16"}) == "bfloat16"
     assert leaf_type({"kind": "value", "detail": "RMSE against float64"}) == "tensor"
@@ -258,3 +261,150 @@ def test_path_section_of_a_scenario_program_is_its_observation():
     assert path_section("[3][1][0]") == "[3]"
     assert path_section("[1]['count']") == "[1]"
     assert path_section("") == ""
+
+
+SEGFAULTS = """import ctypes
+
+import torch
+
+def fn(a0, a1):
+    v0 = a0.sin()
+    v1 = a1 * 2
+    if torch.compiler.is_compiling():
+        ctypes.string_at(0)
+    return (v0, v1)
+
+def inputs(T):
+    a0 = T.randn(3)
+    a1 = T.randn(4)
+    return (a0, a1)
+"""
+
+
+class CrashingPool:
+    """Reports a worker that died with SIGSEGV for every program that reads address zero."""
+
+    workers = [None, None]
+
+    def run(self, jobs, on_result):
+        for job in jobs:
+            dies = "ctypes.string_at(0)" in job["source"]
+            verdict = {"status": "crash", "eager_error": "worker exit code -11"} if dies else {"status": "ok"}
+            on_result({"id": job["id"], "verdict": verdict})
+
+    def close(self):
+        pass
+
+
+def test_reducer_keeps_the_statement_that_makes_the_process_die_with_the_same_signal():
+    target = Target("aot_eager", "cpu", "crash:SIGSEGV", True, "", "")
+    reduced = Reducer(CrashingPool(), target).reduce(SEGFAULTS)
+    assert "ctypes.string_at(0)" in reduced and "a1 * 2" not in reduced
+    assert not keeps_target({"verdict": {"status": "crash", "eager_error": "worker exit code -6"}}, target)
+
+
+def test_matching_difference_accepts_a_float_difference_whose_detail_names_no_types():
+    target = Target("eager", "cpu", "python", True, "[0]", "float/float")
+    detail = "RMSE against float64: compiled 25.1, uncompiled 0; at (0,) uncompiled 15.708, compiled -9.42478"
+    mismatch = {"path": "[0][0][0]", "kind": "python", "severity": "gross", "detail": detail}
+    verdict = {"status": "mismatch", "findings": [{"config": "eager", "mismatches": [mismatch]}]}
+    assert matching_difference(verdict, target) == mismatch
+
+
+def test_matching_difference_accepts_the_target_at_another_observation_of_a_scenario():
+    target = Target("eager", "cpu", "python", True, "[3]", "str/str")
+    detail = "uncompiled '[5]', compiled '[6]'"
+    mismatch = {"path": "[1][0][0]", "kind": "python", "severity": "gross", "detail": detail}
+    verdict = {"status": "mismatch", "findings": [{"config": "eager", "mismatches": [mismatch]}]}
+    assert matching_difference(verdict, target) == mismatch
+    assert matching_difference(verdict, Target("eager", "cpu", "python", True, "out", "str/str")) is None
+
+
+CLASS_AND_UNREAD_PARAMETER = """import torch
+
+class Box:
+
+    def __init__(self, value):
+        self.value = value
+
+    def __repr__(self):
+        return f'Box({self.value!r})'
+
+    def doubled(self):
+        return self.value * 2
+
+def fn(x, data):
+    v = data['nums'][0]
+    if torch.compiler.is_compiling():
+        v = v + 1
+    return ((Box(v).value,),)
+
+def scenario(f, T):
+    x = T.randn(1)
+    data = {'nums': [1, 2]}
+    observed = [T.snap(f(x, data))]
+    return observed
+"""
+
+
+def test_reducer_checks_each_program_text_once(monkeypatch):
+    use_backend(monkeypatch, "sin_wrong")
+    reducer = Reducer(InlinePool(), mismatch_target("sin_wrong"))
+    assert reducer.fails([PROGRAM, PROGRAM]) == reducer.fails([PROGRAM]) * 2
+    assert reducer.checks == 1
+
+
+def test_reducer_drops_class_members_and_parameters_that_fn_never_reads():
+    target = Target("eager", "cpu", "python", True, "[0]", "int/int")
+    reduced = Reducer(InlinePool(), target).reduce(CLASS_AND_UNREAD_PARAMETER)
+    assert "doubled" not in reduced and "__repr__" not in reduced
+    assert "def fn(data)" in reduced and "T.randn" not in reduced
+
+
+def test_literal_inputs_write_an_arithmetic_progression_as_a_comprehension():
+    source = (
+        "import torch\n\ndef fn(a0):\n    return (a0 * 2,)\n\n"
+        "def inputs(T):\n    return (T.tensor([i / 4 for i in range(9)]),)\n"
+    )
+    literal = literal_inputs(source.replace("[i / 4 for i in range(9)]", "[0.25 * k for k in range(9)]"))
+    assert "for i in range(9)" in literal
+    namespace: dict = {}
+    exec(literal, namespace)
+    assert namespace["inputs"](TensorFactory())[0].tolist() == [i / 4 for i in range(9)]
+
+
+class ReversingPool:
+    """Takes two jobs at a time and answers them in reverse order, as parallel workers may."""
+
+    workers = [None, None]
+
+    def __init__(self, keeping: set[str]):
+        self.keeping = keeping
+        self.sources: list[str] = []
+
+    def run(self, jobs, on_result):
+        jobs = iter(jobs)
+        while taken := list(itertools.islice(jobs, 2)):
+            for job in reversed(taken):
+                self.sources.append(job["source"])
+                mismatch = {"path": "[0]['out']", "kind": "value", "severity": "gross", "detail": ""}
+                findings = [{"config": "eager", "kind": "mismatch", "mismatches": [mismatch]}]
+                kept = job["source"] in self.keeping
+                on_result({"id": job["id"], "verdict": {"status": "mismatch" if kept else "ok", "findings": findings}})
+
+
+OUT_TARGET = Target("eager", "cpu", "value", True, "out", "tensor")
+
+
+def test_first_failing_picks_the_earliest_keeping_candidate_when_answers_come_out_of_order():
+    pool = ReversingPool({"c", "d"})
+    assert Reducer(pool, OUT_TARGET).first_failing("x", ["a", "b", "c", "d", "e"]) == "c"
+    assert "e" not in pool.sources
+
+
+def test_first_failing_checks_no_candidate_twice():
+    pool = ReversingPool(set())
+    reducer = Reducer(pool, OUT_TARGET)
+    reducer.first_failing("x", ["a", "b", "c"])
+    reducer.first_failing("x", ["a", "b", "c"])
+    assert sorted(pool.sources) == ["a", "b", "c"]
