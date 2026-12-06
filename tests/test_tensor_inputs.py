@@ -1,6 +1,7 @@
 import dataclasses
 import enum
 
+import pytest
 import torch
 
 from torchparity.compare import compare_runs
@@ -110,3 +111,32 @@ def test_reference_gradient_seeds_equal_the_eager_seeds():
         wide = TensorFactory("cpu", reference=True).like(torch.zeros(256, dtype=torch.float64))
         assert eager.dtype == dtype
         assert torch.equal(wide, eager.real.double()), dtype
+
+
+def drawn(profile: str, dtype: torch.dtype) -> torch.Tensor:
+    torch.manual_seed(0)
+    return TensorFactory().special(400, dtype=dtype, profile=profile)
+
+
+def test_the_special_profile_draws_the_values_of_the_plain_special_call():
+    torch.manual_seed(0)
+    plain = TensorFactory().special(400, dtype=torch.float16)
+    assert torch.equal(plain.nan_to_num(), drawn("special", torch.float16).nan_to_num())
+
+
+def test_value_profiles_draw_subnormals_limits_and_negative_zeros():
+    for dtype in (torch.float16, torch.bfloat16, torch.float32):
+        info = torch.finfo(dtype)
+        sub = drawn("subnormal", dtype).double()
+        assert ((sub != 0) & (sub.abs() < info.tiny)).any()
+        limits = drawn("limits", dtype).double()
+        assert limits.isfinite().all() and (limits.abs() > info.max / 8).any()
+        zeros = drawn("negative_zero", dtype)
+        assert ((zeros == 0) & zeros.signbit()).any()
+    ints = drawn("limits", torch.int8)
+    assert {127, -128} <= set(ints.tolist())
+
+
+def test_an_unknown_value_profile_is_refused():
+    with pytest.raises(ValueError, match="profile"):
+        TensorFactory().special(3, profile="huge")

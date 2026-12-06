@@ -4,6 +4,8 @@ import re
 
 import torch
 
+from torchparity.check_program import run_program
+from torchparity.generators.tensor_modules import ModuleParts, module_scenario, module_statement
 from torchparity.program_loader import Program
 from torchparity.tensor_inputs import TensorFactory
 
@@ -12,7 +14,31 @@ RANDOM_DTYPES = (torch.float32, torch.float64)
 SIZES = (0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 6, 7, 8, 8, 9, 12, 16, 17, 31, 32, 33)
 RANKS = ((0, 4), (1, 18), (2, 34), (3, 22), (4, 16), (5, 6))
 MAX_NUMEL = 4096
+LARGE_NUMEL = 2**21
+LARGE_SHAPES = ((4097,), (131073,), (10240, 4), (4097, 3), (2049, 65), (513, 257), (8193, 129), (1025, 1023))
+LARGE_KINDS = ("unary", "binary", "reduce", "view", "inplace", "setitem", "index", "scatter", "norm", "out")
+PROFILES = ((None, 82), ("special", 8), ("limits", 4), ("subnormal", 3), ("negative_zero", 3))
+INT_DTYPES = (torch.int64, torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8, torch.bool)
 MAX_MAGNITUDE = {torch.float16: 1e3, torch.bfloat16: 1e4, torch.float32: 1e4, torch.float64: 1e4}
+VALUE_SHAPED = re.compile(
+    r"torch\.nonzero\(|torch\.unique\(|\.masked_select\(|torch\.where\(\w+ > 0\)|\[(\w+) [<>] 0\]"
+)
+ASSIGNED = re.compile(r"(v\d+) = (.*)", re.S)
+LOOP_LIMIT = 12
+SAME_DTYPE = (
+    "{a}.sin()",
+    "{a}.cos()",
+    "{a} * 2",
+    "{a}.abs()",
+    "F.relu({a})",
+    "torch.tanh({a})",
+    "{a} - 1",
+    "{a}.sigmoid()",
+    "{a}.neg()",
+    "{a} * {a}",
+    "F.silu({a})",
+    "{a}.clamp(-1, 1)",
+)
 
 UNARY = (
     "torch.abs({x})",
@@ -227,12 +253,17 @@ class TensorProgramBuilder:
         self.seed = seed
         self.device = device
         self.dtype: torch.dtype = self.weighted(FLOAT_DTYPES)
-        self.special = self.rng.random() < 0.1
+        self.profile: str | None = self.weighted(PROFILES)
+        self.large = self.rng.random() < 0.03
         self.grad = self.rng.random() < 0.25
         self.calls = self.rng.choice((1, 1, 1, 1, 1, 1, 1, 1, 2, 3))
         self.random_ops = self.rng.random() < 0.04
         if self.random_ops and self.dtype not in RANDOM_DTYPES:
             self.dtype = torch.float32
+        self.parts = ModuleParts(self.rng.random() < 0.5) if self.rng.random() < 0.15 and not self.random_ops else None
+        if self.parts is not None:
+            self.grad = True
+        self.module_changes: list[str] = []
         self.input_lines: list[str] = []
         self.variant: list[str] = []
         self.last_error = ""
@@ -250,30 +281,40 @@ class TensorProgramBuilder:
     def source(self, lines: list[str], ret: str, final: bool = False) -> str:
         """Render the program with these body lines and this return statement."""
         out = ["import torch", "import torch.nn.functional as F", ""]
-        if final:
+        names = ", ".join(self.input_names)
+        if self.parts is not None:
+            out += [f'DEVICE = "{self.device}"', f"CALLS = {self.calls}", "", ""]
+            out += self.parts.model_source(names, _dtype_name(self.dtype), self.grad)
+        elif final:
             out += [f"GRAD = {self.grad}", f"CALLS = {self.calls}"]
             if self.variant:
                 out.append('VARIANTS = ["inputs_resized"]')
             out.append("")
-        out.append(f"def fn({', '.join(self.input_names)}):")
-        out += [f"    {line}" for line in lines] or ["    pass"]
+        out.append(f"def fn({'m, ' if self.parts is not None else ''}{names}):")
+        out += [f"    {part}" for line in lines for part in line.split("\n")] or ["    pass"]
         out += [f"    {ret}", "", "", "def inputs(T):"]
         out += [f"    {line}" for line in self.input_lines]
-        names = ", ".join(self.input_names)
         ret_line = f"    return ({names},)" if len(self.input_names) == 1 else f"    return {names}"
         out.append(ret_line)
         if final and self.variant:
             out += ["", "", "def inputs_resized(T):"] + [f"    {line}" for line in self.variant] + [ret_line]
+        if final and self.parts is not None:
+            out += ["", ""] + module_scenario(self.module_changes, self.grad)
         return "\n".join(out) + "\n"
 
-    def run(self, source: str, makers: tuple[str, ...] = ("inputs",), shapes: list | None = None):
+    def run(self, source: str, makers: tuple[str, ...] = ("inputs",), shapes: list | None = None, exact: bool = False):
         """Run fn CALLS times on each input maker of a source in turn, on the CPU, and return the last result.
 
         The makers draw from one stream, as in default_scenario. The shapes of their arguments go into shapes.
+        Unless exact is set, torch.cond runs as the Python branch it stands for, which costs no tracing.
         """
-        namespace: dict = {}
+        namespace: dict = {"_python_cond": _python_cond}
+        if not exact:
+            source = source.replace("torch.cond(", "_python_cond(")
         exec(compile(source, "<generator>", "exec"), namespace)
+        namespace["DEVICE"] = "cpu"
         torch.manual_seed(0)
+        target = namespace["build"]() if self.parts is not None else namespace["fn"]
         factory = TensorFactory("cpu")
         out = None
         for name in makers:
@@ -281,28 +322,32 @@ class TensorProgramBuilder:
             args = args if isinstance(args, tuple) else (args,)
             if shapes is not None:
                 shapes.append([tuple(a.shape) if isinstance(a, torch.Tensor) else None for a in args])
-            for _ in range(self.calls):
-                out = namespace["fn"](*args)
+            # The scenario of a module program calls it once more, after its changes between calls.
+            for _ in range(self.calls + 1 if self.parts is not None else self.calls):
+                out = target(*args)
         return out
 
-    def execute(self, lines: list[str]) -> dict | None:
+    def execute(self, lines: list[str], exact: bool = False) -> dict | None:
         """Run the inputs and the body on the CPU and return the locals of the last call, or None on an error."""
         try:
-            return self.run(self.source(lines, "return dict(locals())"))
+            return self.run(self.source(lines, "return dict(locals())"), exact=exact)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
             return None
 
     def save(self) -> tuple:
-        """Return a checkpoint of the inputs, to undo a rejected statement."""
-        return len(self.input_lines), len(self.input_names), self.input_counter, self.counter
+        """Return a checkpoint of the inputs and the module, to undo a rejected statement."""
+        parts = self.parts.save() if self.parts is not None else None
+        return len(self.input_lines), len(self.input_names), self.input_counter, self.counter, parts
 
     def restore(self, checkpoint: tuple) -> None:
-        """Undo the inputs and names added after a checkpoint."""
-        lines, names, inputs, counter = checkpoint
+        """Undo the inputs, names, and module parts added after a checkpoint."""
+        lines, names, inputs, counter, parts = checkpoint
         del self.input_lines[lines:]
         del self.input_names[names:]
         self.input_counter, self.counter = inputs, counter
+        if self.parts is not None:
+            self.parts.restore(parts)
 
     def fresh(self) -> str:
         """Return the name of a new body variable."""
@@ -339,17 +384,20 @@ class TensorProgramBuilder:
         elif layout == "expanded" and len(shape) >= 1:
             build_shape = (1,) + shape[1:]
         bdims = "".join(f"{s}, " for s in build_shape)
-        if kind == "values" and dtype.is_floating_point:
-            maker = "special" if self.special else "randn"
-            expr = f"T.{maker}({bdims}{dt}{grad})"
+        if kind == "values" and dtype.is_floating_point and self.profile:
+            expr = f"T.special({bdims}{dt}{grad}, profile={self.profile!r})"
+        elif kind == "values" and dtype.is_floating_point:
+            expr = f"T.randn({bdims}{dt}{grad})"
         elif kind == "values" and dtype.is_complex:
             expr = f"T.randn({bdims}{dt})"
         elif kind == "positive":
             expr = f"T.rand({bdims}{dt})"
         elif kind == "mask" or dtype == torch.bool:
             expr = f"T.mask({bdims.rstrip(', ')})"
+        elif kind == "values" and self.profile == "limits":
+            expr = f"T.special({bdims}{dt}, profile='limits')"
         else:
-            expr = f"T.randint(-4, 5, {bdims}{dt})"
+            expr = f"T.randint({0 if dtype == torch.uint8 else -4}, 5, {bdims}{dt})"
         if layout == "transposed" and len(shape) >= 2:
             expr += ".transpose(-1, -2)"
         elif layout == "strided" and len(shape) >= 1:
@@ -393,14 +441,44 @@ class TensorProgramBuilder:
             return "contiguous"
         return self.weighted(options)
 
-    def tensors(self, predicate=None) -> list[str]:
-        """Return the names of the tensors in scope that satisfy a predicate."""
-        names = [k for k, v in self.env.items() if isinstance(v, torch.Tensor) and (predicate is None or predicate(v))]
-        return names
+    def tensors(self, predicate=None, any_size: bool = False) -> list[str]:
+        """Return the tensors in scope that satisfy a predicate; any_size admits those of value-dependent shape."""
+        skip = set() if any_size else self.value_shaped()
+        return [
+            k
+            for k, v in self.env.items()
+            if isinstance(v, torch.Tensor) and k[0] in "av" and k not in skip and (predicate is None or predicate(v))
+        ]
 
-    def pick(self, predicate=None) -> str | None:
+    def value_shaped(self) -> set[str]:
+        """Return the body variables whose shape depends on values, such as the result of torch.unique."""
+        found: set[str] = set()
+        for line in self.lines:
+            match = ASSIGNED.fullmatch(line)
+            if not match:
+                continue
+            name, expr = match.groups()
+            value = self.env.get(name)
+            if isinstance(value, torch.Tensor) and value.dim() == 0:
+                continue
+            if VALUE_SHAPED.search(expr) or any(re.search(rf"\b{n}\b", expr) for n in found):
+                found.add(name)
+        return found
+
+    def writable(self, tensor: torch.Tensor) -> bool:
+        """Return whether a statement may write into a tensor: no element overlaps another, nor in its inputs."""
+        if _overlaps(tensor):
+            return False
+        storage = tensor.untyped_storage().data_ptr()
+        return not any(
+            isinstance(v, torch.Tensor) and _overlaps(v) and v.untyped_storage().data_ptr() == storage
+            for k, v in self.env.items()
+            if k in self.input_names
+        )
+
+    def pick(self, predicate=None, any_size: bool = False) -> str | None:
         """Pick a tensor in scope, favoring the most recent ones."""
-        names = self.tensors(predicate)
+        names = self.tensors(predicate, any_size)
         if not names:
             return None
         if self.rng.random() < 0.6:
@@ -416,14 +494,29 @@ class TensorProgramBuilder:
         return d - ndim if self.rng.random() < 0.3 else d
 
     def scalar(self) -> str:
-        """Return a Python scalar for an operand."""
+        """Return a Python scalar for an operand: a literal, or a number that the body computed."""
+        numbers = self.numbers()
+        if numbers and self.rng.random() < 0.3:
+            return self.rng.choice(numbers)
         return self.rng.choice(("2", "0.5", "-1.5", "3", "0.1", "-0.0", "1e-3", "7", "-2", "1"))
+
+    def numbers(self) -> list[str]:
+        """Return the body variables that hold a Python int or float, such as the result of .item()."""
+        return [k for k, v in self.env.items() if k[0] == "v" and type(v) in (int, float)]
+
+    def lists(self) -> list[str]:
+        """Return the body variables that hold a flat list of Python numbers, such as the result of .tolist()."""
+        return [
+            k
+            for k, v in self.env.items()
+            if k[0] == "v" and type(v) is list and all(type(item) in (int, float) for item in v)
+        ]
 
     def operand(self, x: str) -> str:
         """Return a tensor or scalar that broadcasts with x."""
         shape = tuple(self.env[x].shape)
         roll = self.rng.random()
-        if roll < 0.25:
+        if roll < 0.25 or x in self.value_shaped():
             return self.scalar()
         same = [n for n in self.tensors(_floating) if tuple(self.env[n].shape) == shape and n != x]
         if roll < 0.55 and same:
@@ -474,6 +567,10 @@ class TensorProgramBuilder:
 
     def statement(self) -> str | None:
         """Return one random statement, or None when its template does not apply."""
+        if self.parts is not None and (not self.parts.lines or self.rng.random() < 0.3):
+            return module_statement(self, self.parts)
+        if self.large:
+            return getattr(self, f"t_{self.rng.choice(LARGE_KINDS)}")()
         kind = self.weighted(
             (
                 ("unary", 13),
@@ -489,6 +586,16 @@ class TensorProgramBuilder:
                 ("cat", 4),
                 ("out", 4),
                 ("nn", 6),
+                ("branch", 3),
+                ("choice", 2),
+                ("loop", 3),
+                ("scalar", 4),
+                ("helper", 3),
+                ("grad_mode", 3),
+                ("graph_break", 1),
+                ("integer", 6),
+                ("factory", 4),
+                ("complex", 2),
                 ("random", 3 if self.random_ops else 0),
             )
         )
@@ -496,12 +603,12 @@ class TensorProgramBuilder:
 
     def t_unary(self):
         """Apply an elementwise function to a floating tensor."""
-        x = self.pick(_floating)
+        x = self.pick(_floating, any_size=True)
         return None if x is None else self.assign(self.fill(self.rng.choice(UNARY), x=x))
 
     def t_binary(self):
         """Combine a floating tensor with a tensor or a scalar that broadcasts with it."""
-        x = self.pick(_floating)
+        x = self.pick(_floating, any_size=True)
         if x is None:
             return None
         template = self.rng.choice(BINARY)
@@ -511,7 +618,7 @@ class TensorProgramBuilder:
 
     def t_reduce(self):
         """Reduce, sort, scan, or normalize a tensor along one or two dimensions."""
-        x = self.pick(lambda t: t.dim() >= 1)
+        x = self.pick(lambda t: t.dim() >= 1, any_size=True)
         if x is None:
             return None
         d = self.dim(x)
@@ -608,8 +715,8 @@ class TensorProgramBuilder:
         dims = []
         rest = numel
         for _ in range(self.rng.randint(1, 3)):
-            divisors = [d for d in range(1, rest + 1) if rest % d == 0]
-            d = self.rng.choice(divisors)
+            small = [d for d in range(1, math.isqrt(rest) + 1) if rest % d == 0]
+            d = self.rng.choice(sorted({*small, *(rest // d for d in small)}))
             dims.append(d)
             rest //= d
         dims.append(rest)
@@ -619,7 +726,7 @@ class TensorProgramBuilder:
 
     def t_inplace(self):
         """Change a floating tensor in place."""
-        t = self.pick(_floating)
+        t = self.pick(lambda v: _floating(v) and self.writable(v))
         if t is None:
             return None
         r = self.rng
@@ -661,7 +768,7 @@ class TensorProgramBuilder:
 
     def t_setitem(self):
         """Write into a slice, an index, or a mask of a tensor."""
-        t = self.pick(lambda v: v.dim() >= 1)
+        t = self.pick(lambda v: v.dim() >= 1 and self.writable(v))
         if t is None:
             return None
         r = self.rng
@@ -729,7 +836,7 @@ class TensorProgramBuilder:
         sidx = self.add_raw_input(f"T.rand({', '.join(map(str, t.shape))}).argsort(dim={d}).narrow({d}, 0, {k})")
         ssrc = self.add_input(tuple(src_shape))
         reduce = r.choice(("sum", "prod", "mean", "amax", "amin"))
-        inplace = r.random() < 0.6
+        inplace = r.random() < 0.6 and self.writable(t)
         suffix = "_" if inplace else ""
         options = [
             f"{x}.index_add{suffix}({d}, {unique}, {src}, alpha={r.choice((1, 2, -0.5))})",
@@ -843,7 +950,7 @@ class TensorProgramBuilder:
 
     def t_out(self):
         """Write the result of an operation into an existing tensor through out=."""
-        t = self.pick(_floating)
+        t = self.pick(lambda v: _floating(v) and self.writable(v))
         if t is None:
             return None
         r = self.rng
@@ -949,10 +1056,278 @@ class TensorProgramBuilder:
             )
         )
 
+    def same_dtype(self, name: str, count: int = 1) -> list[str]:
+        """Return distinct elementwise expressions of a name that keep its shape and dtype."""
+        return [template.format(a=name) for template in self.rng.sample(SAME_DTYPE, count)]
+
+    def tensor_condition(self, x: str) -> str:
+        """Return a condition on the values of a tensor, as a 0-d bool tensor."""
+        options = [f"{x}.sum() > 0", f"({x} > 0).any()"]
+        if self.env[x].numel():
+            options += [f"{x}.mean() < 0", f"{x}.amax() > 1"]
+        return self.rng.choice(options)
+
+    def t_branch(self):
+        """Branch on a Python value, such as a size, or on the value of a tensor, which breaks the graph."""
+        x = self.pick(_floating)
+        if x is None:
+            return None
+        r = self.rng
+        t = self.env[x]
+        python = [f"{x}.dim() > {r.randint(0, 3)}", f"{x}.numel() % 2 == 0"]
+        if t.dim():
+            d = self.dim(x)
+            python.append(f"{x}.shape[{d}] > {r.randint(1, 8)}")
+        tensor = [self.tensor_condition(x), f"bool(({x} < 0).all())"]
+        if t.numel():
+            tensor.append(f"{x}.sum().item() > 0")
+        condition = r.choice(python + tensor)
+        first, second = self.same_dtype(x, 2)
+        v = self.fresh()
+        forms = [
+            f"if {condition}:\n    {v} = {first}\nelse:\n    {v} = {second}",
+            f"{v} = {first}\nif {condition}:\n    {v} = {v} + 1",
+            f"if {condition}:\n    {v} = {first}\nelif {r.choice(python)}:\n    {v} = {second}\n"
+            f"else:\n    {v} = {x} * 0.5",
+        ]
+        return r.choice(forms)
+
+    def t_choice(self):
+        """Choose between two results by a tensor value with torch.where or torch.cond."""
+        x = self.pick(_floating)
+        if x is None:
+            return None
+        condition = self.tensor_condition(x)
+        first, second = self.same_dtype(x, 2)
+        if self.rng.random() < 0.5:
+            return self.assign(f"torch.where({condition}, {first}, {second})")
+        left, right = self.same_dtype("a", 2)
+        return self.assign(f"torch.cond({condition}, lambda a: {left}, lambda a: {right}, ({x},))")
+
+    def t_loop(self):
+        """Loop a fixed number of times, over a range that depends on a size, or while a bounded condition holds."""
+        x = self.pick(_floating)
+        if x is None:
+            return None
+        r = self.rng
+        t = self.env[x]
+        v = self.fresh()
+        c = f"c{self.counter}"
+        step = self.same_dtype(v)[0]
+        options = [
+            f"{v} = {x}\nfor _ in range({r.randint(2, 4)}):\n    {v} = {step}",
+            f"{v} = {x}\n{c} = 0\nwhile {c} < {x}.dim() + 1:\n    {v} = {step}\n    {c} += 1",
+            f"{v} = {x}.clone()\n{c} = 0\nwhile {c} < 4 and {v}.abs().sum() > 1:\n    {v} = {v} * 0.5\n    {c} += 1",
+        ]
+        sized = [d for d in range(t.dim()) if 1 <= t.shape[d] <= LOOP_LIMIT]
+        if sized:
+            d = r.choice(sized)
+            options += [
+                f"{v} = {x}.select({d}, 0)\nfor i in range(1, {x}.shape[{d}]):\n"
+                f"    {v} = {v} + {x}.select({d}, i) * {self.scalar()}",
+                f"{v} = []\nfor row in {x}.unbind({d}):\n    {v}.append(({self.same_dtype('row')[0]}).sum())\n"
+                f"{v} = torch.stack({v})",
+            ]
+            if d == 0:
+                options.append(f"{v} = {x}.clone()\nfor i in range({x}.shape[0]):\n    {v}[i] = {v}[i] * (i + 1)")
+        return r.choice(options)
+
+    def t_scalar(self):
+        """Read a Python number or list out of a tensor with .item() or .tolist(), or compute with one."""
+        r = self.rng
+        numbers, lists = self.numbers(), self.lists()
+        if (numbers or lists) and r.random() < 0.5:
+            x = self.pick(_floating)
+            if x is None:
+                return None
+            options = [f"{x} * {r.choice(numbers)}"] if numbers else []
+            if lists:
+                lst = r.choice(lists)
+                options += [f"{x} + sum({lst})", f"{x} * max({lst}, default=1.0)", f"{x} * len({lst})"]
+                options.append(f"{x}.new_tensor({lst})")
+            return self.assign(r.choice(options))
+        x = self.pick(lambda v: v.numel() > 0 and v.dtype != torch.bool)
+        if x is None:
+            return None
+        options = [f"{x}.sum().item()", f"{x}.amax().item()", f"{x}.flatten()[0].item()", f"int({x}.argmax())"]
+        if _floating(self.env[x]):
+            options.append(f"float({x}.mean())")
+        if self.env[x].numel() <= 8:
+            options.append(f"{x}.flatten().tolist()")
+        return self.assign(r.choice(options))
+
+    def t_helper(self):
+        """Define a function or a closure in fn and call it."""
+        x = self.pick(_floating)
+        if x is None:
+            return None
+        r = self.rng
+        v = self.fresh()
+        h, c = f"h{self.counter}", f"c{self.counter}"
+        body = self.same_dtype("a")[0]
+        y = self.operand(x)
+        options = [
+            f"def {h}(a):\n    return {body}\n{v} = {h}({x})",
+            f"def {h}(a, b):\n    return {body} + b\n{v} = {h}({x}, {y})",
+            f"def {h}(a):\n    return {body} * {y}\n{v} = {h}({x})",
+            f"{c} = 0\ndef {h}(a):\n    nonlocal {c}\n    {c} += 1\n    return a * {c}\n{v} = {h}({x}) + {h}({x})",
+            f"{c} = 1.0\ndef {h}(a):\n    return a * {c}\n{c} = {self.scalar()}\n{v} = {h}({x})",
+            f"def {h}(a, scale={r.choice((1, 2))}):\n    return {body} * scale\n{v} = {h}({x}, scale={self.scalar()})",
+            f"{h} = lambda a: {body}\n{v} = {h}({h}({x}))",
+            f"def {h}(a):\n    a.{r.choice(UNARY_INPLACE)}_()\n    return a\n{v} = {h}({x}.clone())",
+        ]
+        if self.env[x].numel():
+            g = self.pick(lambda t: _floating(t) and t.shape == self.env[x].shape) or x
+            m = f"m{self.counter}"
+            options.append(
+                f"def {h}(p, g, m):\n    m.mul_(0.9).add_(g, alpha=0.1)\n    step = m.abs().amax().item()\n"
+                f"    p.addcdiv_(m, m.abs() + 1, value=-0.01 * step)\n"
+                f"{v} = {x}.detach().clone()\n{m} = torch.zeros_like({v})\n"
+                f"for _ in range({r.randint(2, 3)}):\n    {h}({v}, {g}, {m})"
+            )
+        return r.choice(options)
+
+    def t_grad_mode(self):
+        """Compute or change a tensor in place inside a no_grad, enable_grad, or inference_mode block."""
+        x = self.pick(_floating)
+        if x is None:
+            return None
+        r = self.rng
+        v = self.fresh()
+        value = self.same_dtype(x)[0]
+        options = [
+            f"with torch.no_grad():\n    {v} = {value}",
+            f"with torch.enable_grad():\n    {v} = {value}",
+            f"with torch.inference_mode():\n    {v} = {value}\n{v} = {v}.clone()",
+            f"with torch.set_grad_enabled({r.choice((True, False))}):\n    {v} = {value}",
+            f"with torch.no_grad():\n    {v} = {x} * 2\n{v} = {v} + {x}",
+        ]
+        t = self.pick(lambda w: _floating(w) and self.writable(w))
+        if t is not None:
+            options.append(f"with torch.no_grad():\n    {t}.mul_({self.scalar()})\n{v} = {t} + 1")
+            options.append(f"with torch.no_grad():\n    {t}.{r.choice(UNARY_INPLACE)}_()\n{v} = {t} * 1")
+        return r.choice(options)
+
+    def t_graph_break(self):
+        """Break the graph between two statements."""
+        return "torch._dynamo.graph_break()" if self.lines else None
+
+    def t_integer(self):
+        """Compute with integer or bool tensors, alone or promoted against floats."""
+        x = self.pick(lambda v: not (v.is_floating_point() or v.is_complex()) and v.dim() >= 1)
+        if x is None:
+            return None
+        r = self.rng
+        t = self.env[x]
+        same = [n for n in self.tensors(lambda v: not (v.is_floating_point() or v.is_complex())) if n != x]
+        y = r.choice([n for n in same if self.env[n].shape == t.shape] or [x])
+        f = self.pick(lambda v: _floating(v) and _broadcasts(tuple(v.shape), tuple(t.shape)))
+        d = self.dim(x)
+        options = [
+            f"{x} == {y}",
+            f"{x} > 0",
+            f"{x}.amax({d})",
+            f"{x}.amin()",
+            f"torch.maximum({x}, {y})",
+            f"torch.sort({x}, {d}).values",
+            f"{x}.argmax()",
+            f"torch.where({x} > 0, {x}, {y})",
+            f"{x}.flip({d})",
+            f"{x}.to(torch.float64)",
+            f"{x} / 2",
+            f"{x} + 0.5",
+            f"{x}.sum({d})",
+            f"{x}.float().mean()",
+        ]
+        if t.dtype != torch.bool:
+            options += [f"{x}.clamp(-3, 3)", f"{x} & {y}", f"{x} | {y}", f"{x} ^ {y}", f"~{x}"]
+        else:
+            options += [f"{x} & {y}", f"~{x}", f"{x}.any({d})", f"{x}.to(torch.int32) * 3"]
+        if f is not None:
+            options += [f"{x} * {f}", f"{f} + {x}", f"torch.where({x} > 0, {f}, {x})"]
+        if t.dtype != torch.bool and self.profile != "limits":
+            options += [
+                f"{x} + {y}",
+                f"{x} - {y}",
+                f"{x} * {y}",
+                f"{x} * 3",
+                f"{x} // 2",
+                f"{x} % 3",
+                f"torch.remainder({x}, -3)",
+                f"torch.div({x}, 2, rounding_mode='floor')",
+                f"{x}.abs()",
+                f"{x}.cumsum({d})",
+                f"{x} << 1",
+                f"{x} >> 1",
+                f"torch.pow({x}, 2)",
+            ]
+        return self.assign(r.choice(options))
+
+    def t_factory(self):
+        """Create a tensor inside fn with a factory function, on the device and in the dtype of a tensor."""
+        x = self.pick(lambda v: v.dim() >= 1)
+        if x is None:
+            return None
+        r = self.rng
+        t = self.env[x]
+        on = f"dtype={x}.dtype, device={x}.device"
+        value = self.scalar()
+        dims = ", ".join(map(str, t.shape)) + ("," if t.dim() == 1 else "")
+        options = [
+            f"torch.zeros({x}.shape, {on})",
+            f"torch.ones(({dims}), {on}) + {x}",
+            f"torch.full({x}.shape, {value}, {on})",
+            f"torch.full((2,), {x}.sum(), device={x}.device)",
+            f"torch.arange({x}.shape[{self.dim(x)}], device={x}.device)",
+            f"torch.arange(0, {r.choice((3, 5))}, 0.5, device={x}.device)",
+            f"torch.empty({x}.shape, {on}).fill_({value})",
+            f"torch.empty_like({x}).fill_({value}) * {x}",
+            f"{x}.new_full({x}.shape, {value})",
+            f"{x}.new_ones(({r.choice((1, 3, 4))},))",
+            f"torch.zeros_like({x}) + {x}",
+            f"torch.Tensor({x}.size()).fill_({value}).to({x})",
+            f"torch.eye({r.choice((2, 3))}, {on})",
+        ]
+        return self.assign(r.choice(options))
+
+    def t_complex(self):
+        """Build a complex tensor from floating ones, or compute with a complex tensor."""
+        r = self.rng
+        c = self.pick(lambda v: v.is_complex())
+        if c is not None and r.random() < 0.7:
+            f = self.pick(lambda v: v.dtype in (torch.float32, torch.float64) and v.shape == self.env[c].shape)
+            options = [
+                f"{c}.abs()",
+                f"{c}.angle()",
+                f"{c}.real * 2",
+                f"{c}.imag",
+                f"{c} * {c}",
+                f"{c}.conj() * {c}",
+                f"torch.view_as_real({c})",
+                f"{c}.exp()",
+                f"{c}.sum()",
+                f"{c} / ({c}.abs() + 1)",
+                f"torch.sgn({c})",
+                f"{c} * 1j",
+            ]
+            if f is not None:
+                options.append(f"{c} + {f}")
+            return self.assign(r.choice(options))
+        f = self.pick(lambda v: v.dtype in (torch.float32, torch.float64))
+        if f is None:
+            return None
+        options = [
+            f"torch.complex({f}, {f}.sin())",
+            f"torch.polar({f}.abs(), {f})",
+            f"torch.view_as_complex(torch.stack([{f}, {f}.cos()], -1))",
+            f"{f} * (1 + 2j)",
+        ]
+        return self.assign(r.choice(options))
+
     def initial_inputs(self) -> None:
-        """Add one to three inputs, sometimes aliasing each other."""
+        """Add one to three inputs, sometimes aliasing each other; a large program starts with one large input."""
         count = self.rng.choice((1, 1, 2, 2, 3))
-        first = self.add_input(self.shape())
+        first = self.add_input(self.rng.choice(LARGE_SHAPES) if self.large else self.shape())
         for _ in range(count - 1):
             roll = self.rng.random()
             if roll < 0.1:
@@ -962,7 +1337,9 @@ class TensorProgramBuilder:
             elif roll < 0.35:
                 self.add_input(self.env_shape(first))
             elif roll < 0.45:
-                self.add_input(self.shape(), torch.int64)
+                self.add_input(self.shape(), self.rng.choice(INT_DTYPES))
+            elif roll < 0.48:
+                self.add_input(self.shape(), torch.complex64)
             else:
                 self.add_input(self.shape())
 
@@ -973,17 +1350,28 @@ class TensorProgramBuilder:
         return tuple(value.shape) if isinstance(value, torch.Tensor) else ()
 
     def acceptable(self, env: dict) -> bool:
-        """Return whether every tensor stays small and, unless special values are on, finite and moderate."""
-        for value in env.values():
-            if not isinstance(value, torch.Tensor):
-                continue
-            if value.numel() > MAX_NUMEL:
+        """Return whether every tensor stays small and its values fit the profile, without overflow in the body."""
+        loose = self.profile in ("special", "limits")
+        for name, value in env.items():
+            if type(value) is float and not loose and not abs(value) <= 1e4:
                 return False
-            if value.is_floating_point() and not self.special and value.numel():
-                magnitude = value.detach().abs().double()
+            if not isinstance(value, torch.Tensor) or not value.numel():
+                continue
+            if value.numel() > (LARGE_NUMEL if self.large else MAX_NUMEL):
+                return False
+            if value.dtype == torch.bool:
+                continue
+            magnitude = value.detach().abs().double()
+            if value.is_floating_point() and self.profile == "limits" and name.startswith("v"):
+                if not bool(torch.isfinite(magnitude).all()):
+                    return False
+            elif value.is_floating_point() and not loose:
                 if not bool(torch.isfinite(magnitude).all()) or float(magnitude.max()) > MAX_MAGNITUDE.get(
                     value.dtype, 1e4
                 ):
+                    return False
+            elif not (value.is_floating_point() or value.is_complex() or loose):
+                if float(magnitude.max()) > 2 ** (8 * value.element_size() - 2):
                     return False
         return True
 
@@ -994,8 +1382,8 @@ class TensorProgramBuilder:
         if env is None:
             raise RuntimeError(f"inputs failed: {self.last_error}")
         self.env = env
-        for _ in range(self.rng.randint(3, 10)):
-            for _ in range(12):
+        for _ in range(self.rng.randint(2, 5) if self.large else self.rng.randint(3, 10)):
+            for _ in range(4 if self.large else 12):
                 checkpoint = self.save()
                 try:
                     line = self.statement()
@@ -1003,6 +1391,8 @@ class TensorProgramBuilder:
                     line = None
                 if line is not None:
                     env = self.execute(self.lines + [line])
+                    if env is not None and "torch.cond(" in line:
+                        env = self.execute(self.lines + [line], exact=True)
                     if env is not None and self.acceptable(env):
                         self.lines.append(line)
                         self.env = env
@@ -1014,14 +1404,30 @@ class TensorProgramBuilder:
             chosen = [self.input_names[0]]
         ret = f"return {', '.join(chosen)}" + ("," if len(chosen) == 1 else "")
         self.prune_inputs(ret)
+        if self.parts is not None:
+            return self.module_program(ret)
         if self.grad and not self.backward_works(ret):
             self.grad = False
             self.input_lines = [line.replace(", requires_grad=True", "") for line in self.input_lines]
         resizes = any(".resize_(" in line for line in self.lines)
-        if not self.random_ops and not resizes and self.rng.random() < 0.35:
+        if not (self.random_ops or resizes or self.large) and self.rng.random() < 0.35:
             self.variant = self.resized_inputs(ret)
         source = self.source(self.lines, ret, final=True)
         return Program(source, f"tensor-{self.seed}", {"configs": self.configs(), "family": "tensor"})
+
+    def module_program(self, ret: str) -> Program:
+        """Return the module program with changes of the module between calls, falling back to fewer features."""
+        assert self.parts is not None
+        changes = [c for c in self.parts.changes if not (self.parts.dropout and c.startswith("model.train("))]
+        chosen = self.rng.sample(changes, min(len(changes), self.rng.choice((0, 1, 1, 2))))
+        for self.module_changes, self.grad in ((chosen, True), ([], True), ([], False)):
+            if not self.grad:
+                self.input_lines = [line.replace(", requires_grad=True", "") for line in self.input_lines]
+            program = Program(self.source(self.lines, ret, final=True), f"tensor-{self.seed}")
+            if run_program(program, "cpu").leaves is not None:
+                break
+        program.meta = {"configs": self.configs(), "family": "tensor"}
+        return program
 
     def resized_inputs(self, ret: str) -> list[str]:
         """Return input lines with one size of a bound input changed, if fn still runs on them, else []."""
@@ -1036,7 +1442,10 @@ class TensorProgramBuilder:
         shapes: list = []
         self.variant = lines
         try:
-            self.run(self.source(self.lines, ret, final=True), ("inputs", "inputs_resized"), shapes)
+            source = self.source(self.lines, ret, final=True)
+            out = self.run(source, ("inputs", "inputs_resized"), shapes, exact=self.uses_cond())
+            if self.grad:
+                _backward_from(out)
         except Exception:
             return []
         finally:
@@ -1062,17 +1471,14 @@ class TensorProgramBuilder:
         self.input_lines = lines
         self.input_names = [n for n in self.input_names if n in used]
 
+    def uses_cond(self) -> bool:
+        """Return whether the body calls torch.cond, whose backward differs from the branch it stands for."""
+        return any("torch.cond(" in line for line in self.lines)
+
     def backward_works(self, ret: str) -> bool:
         """Return whether backward through the outputs runs eagerly."""
         try:
-            out = self.run(self.source(self.lines, ret))
-            roots = [
-                t
-                for t in (out if isinstance(out, tuple) else (out,))
-                if isinstance(t, torch.Tensor) and t.requires_grad and t.is_floating_point()
-            ]
-            if roots:
-                torch.autograd.backward(roots, [torch.ones_like(t) for t in roots])
+            _backward_from(self.run(self.source(self.lines, ret), exact=self.uses_cond()))
             return True
         except Exception:
             return False
@@ -1091,13 +1497,37 @@ class TensorProgramBuilder:
             names.append("inductor-cudagraphs")
         if r.random() < 0.05:
             names.append("inductor-cpp-wrapper")
-        if not self.grad and r.random() < 0.05:
+        if (self.parts is not None or not self.grad) and r.random() < (0.25 if self.parts is not None else 0.05):
             names.append("inductor-freezing")
         return names
 
 
 def _floating(t: torch.Tensor) -> bool:
     return t.is_floating_point()
+
+
+def _python_cond(pred, true_fn, false_fn, operands):
+    return true_fn(*operands) if pred else false_fn(*operands)
+
+
+def _overlaps(t: torch.Tensor) -> bool:
+    extent = 1
+    dims = [(size, stride) for size, stride in zip(t.shape, t.stride(), strict=True) if size > 1]
+    for size, stride in sorted(dims, key=lambda dim: dim[1]):
+        if stride < extent:
+            return True
+        extent += (size - 1) * stride
+    return False
+
+
+def _backward_from(out) -> None:
+    roots = [
+        t
+        for t in (out if isinstance(out, tuple) else (out,))
+        if isinstance(t, torch.Tensor) and t.requires_grad and (t.is_floating_point() or t.is_complex())
+    ]
+    if roots:
+        torch.autograd.backward(roots, [torch.ones_like(t) for t in roots])
 
 
 def _storage_holds_numel(t: torch.Tensor) -> bool:

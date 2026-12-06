@@ -1,7 +1,9 @@
+import random
+
 import pytest
 
 from torchparity.generators import python_programs
-from torchparity.generators.python_programs import PythonProgramBuilder, _returnable, _value_kinds
+from torchparity.generators.python_programs import PythonProgramBuilder, SourceValue, _returnable, _value_kinds
 
 TEMPLATES = (
     python_programs.INT_EXPR
@@ -89,3 +91,59 @@ def test_a_statement_whose_values_grow_across_calls_is_rejected(line):
 
 def test_no_template_puts_new_objects_into_a_list():
     assert not [template for template in TEMPLATES if "[Box(" in template]
+
+
+def test_scenario_check_rejects_observations_that_the_check_cannot_flatten():
+    builder = PythonProgramBuilder(0)
+    builder.data = {"nums": [1, 2]}
+    lines = ["nums_ = data['nums']", "n0 = MySet(nums_)", "n0.add((1, 'p'))"]
+    assert not builder.scenario_runs(builder.source(lines, "return x, (n0,)", builder.scenario()))
+
+
+def test_scenario_check_accepts_a_program_that_the_check_runs():
+    builder = PythonProgramBuilder(0)
+    builder.data = {"nums": [1, 2]}
+    lines = ["nums_ = data['nums']", "n0 = MySet(nums_)", "n0.add(3)"]
+    assert builder.scenario_runs(builder.source(lines, "return x, (n0,)", builder.scenario()))
+
+
+def test_objects_and_iterators_are_in_scope_from_the_start():
+    kinds = set()
+    for seed in range(40):
+        builder = PythonProgramBuilder(seed)
+        builder.build()
+        kinds |= {kind for value in builder.env.values() for kind in _value_kinds(value)}
+    assert {"box", "point", "pair", "iter", "epochs"} <= kinds
+
+
+def test_iterators_and_containers_that_hold_them_reach_no_template_that_prints_them():
+    stream = iter([1, 2])
+    assert _value_kinds(stream) == {"iter"}
+    assert "any" not in _value_kinds({"stream": stream, "n": 1})
+    assert "any" in _value_kinds({"n": 1})
+
+
+def test_state_changes_reach_objects_and_iterators_that_the_caller_holds():
+    builder = PythonProgramBuilder(0)
+    builder.data = {"box": SourceValue("Box(1)", "box"), "stream": SourceValue("iter([1])", "iter")}
+    options = set()
+    for seed in range(30):
+        builder.rng = random.Random(seed)
+        options |= set(builder.state_changes())
+    assert "data['box'].value = 7" in options and "data['stream'] = iter([5, 6])" in options
+
+
+def test_make_data_builds_objects_and_iterators_from_code():
+    builder = PythonProgramBuilder(0)
+    builder.data = {"box": SourceValue("Box(1)", "box"), "stream": SourceValue("iter([1, 2])", "iter")}
+    source = builder.source(["box_ = data['box']", "n0 = next(data['stream'])"], "return x, (n0,)", builder.scenario())
+    assert "return {'box': Box(1), 'stream': iter([1, 2])}" in source
+    assert builder.scenario_runs(source)
+
+
+def test_a_closure_default_repeats_a_string_only_a_few_times_when_the_int_in_scope_is_large():
+    template = next(block for block in python_programs.BLOCKS if block.startswith("def g(v, k="))
+    code = template.replace("$nums", "nums").replace("$a", "big").replace("$n", "n0")
+    namespace = {"big": 10**20, "nums": [3, "ab"]}
+    exec(code, namespace)
+    assert all(len(value) < 100 for value in namespace["n0"] if isinstance(value, str))

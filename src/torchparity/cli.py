@@ -10,6 +10,7 @@ from torchparity.check_program import check_program
 from torchparity.compile_configs import resolve_configs
 from torchparity.findings import group_findings, reduce_run, triage_groups
 from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices
+from torchparity.generators import generate
 from torchparity.program_loader import Program
 from torchparity.validation import print_validation, validate
 
@@ -41,6 +42,13 @@ def main(argv: list[str] | None = None) -> int:
         help="also flag a compiled run that returns where the uncompiled run raises",
     )
     check.add_argument("--json", action="store_true", help="print the verdict as JSON")
+
+    program = sub.add_parser("program", help="print the program that a seed generates, as fuzz checks it")
+    program.add_argument("--family", choices=("tensor", "python"), required=True, help="the family of programs")
+    program.add_argument("--seed", type=int, required=True, help="the seed, as in results.jsonl")
+    program.add_argument(
+        "--device", choices=("cpu", "cuda"), default="cpu", help="the device that the seed ran on (default cpu)"
+    )
 
     summary = sub.add_parser("summary", help="count the outcomes of a fuzzing run")
     summary.add_argument("run", type=Path)
@@ -110,6 +118,18 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print_verdict(verdict.to_dict())
         return 1 if verdict.status == "mismatch" else 0
+    if args.command == "program":
+        if not family_devices(args.family, (args.device,)):
+            parser.error(f"the {args.family} family runs only on {', '.join(FAMILY_DEVICES[args.family])}")
+        generated = generate(args.family, args.seed, args.device)
+        print(generated.source, end="")
+        configs = ",".join(generated.meta["configs"])
+        print(
+            f"Save the program to a file and check it with: torchparity check FILE --device {args.device} "
+            f"--configs {configs}",
+            file=sys.stderr,
+        )
+        return 0
     if args.command == "summary":
         return print_summary(args.run)
     if args.command == "reduce":

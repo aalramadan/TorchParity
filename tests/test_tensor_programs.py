@@ -1,11 +1,16 @@
 import random
+import re
 
+import pytest
 import torch
 import torch.nn.functional as F
 
-from torchparity.check_program import run_program
+from torchparity.check_program import check_program, run_program
+from torchparity.compile_configs import resolve_configs
 from torchparity.generators import generate
+from torchparity.generators.tensor_modules import ModuleParts, module_statement
 from torchparity.generators.tensor_programs import BINARY, REDUCE, UNARY, TensorProgramBuilder
+from torchparity.program_loader import Program
 
 
 def builder_with(seed: int, **tensors: torch.Tensor) -> TensorProgramBuilder:
@@ -130,3 +135,188 @@ def test_programs_that_resize_a_tensor_get_no_resized_variant():
 def test_resized_variant_runs_on_the_values_that_default_scenario_draws():
     program = generate("tensor", 1314, "cpu")
     assert run_program(program, "cpu").leaves is not None
+
+
+def overlapping_inputs() -> dict:
+    expanded = torch.randn(1, 16).expand(3, 16)
+    return {"a0": expanded, "a1": torch.randn(9).unfold(0, 3, 1), "v0": expanded[0]}
+
+
+def test_statements_never_write_into_an_input_whose_elements_overlap():
+    writes = []
+    for seed in range(200):
+        for template in ("t_inplace", "t_setitem", "t_scatter", "t_out"):
+            builder = builder_with(seed, **overlapping_inputs())
+            builder.input_names = ["a0", "a1"]
+            line = getattr(builder, template)()
+            if line and not re.match(r"v\d+ = ", line):
+                writes.append(line)
+    assert writes == []
+
+
+def test_statements_on_a_value_dependent_size_run_at_another_size():
+    broken = []
+    for seed in range(300):
+        builder = TensorProgramBuilder(seed, "cpu")
+        builder.calls = 1
+        builder.input_lines = ["a0 = T.randn(6, 5)"]
+        builder.input_names = ["a0"]
+        builder.lines = ["v0 = torch.unique(a0)"]
+        builder.env = builder.execute(builder.lines) or {}
+        builder.counter = 1
+        line = builder.statement()
+        if line is None or not re.search(r"\bv0\b", line) or builder.execute(builder.lines + [line]) is None:
+            continue
+        if builder.execute(["v0 = torch.unique(a0)[1:]", line]) is None:
+            broken.append(line)
+    assert broken == []
+
+
+def test_resized_variants_keep_a_working_backward():
+    builder = TensorProgramBuilder(0, "cpu")
+    builder.grad, builder.calls = True, 1
+    builder.input_lines = [
+        "a0 = T.randn(7, dtype=torch.float32, requires_grad=True)",
+        "a5 = T.rand(1, 1, 1, 7).argsort(dim=0).narrow(0, 0, 1)",
+        "a6 = T.randn(2, 1, 1, 7, dtype=torch.float32, requires_grad=True)[1:]",
+        "a7 = T.randn(5, dtype=torch.float32, requires_grad=True)",
+    ]
+    builder.input_names = ["a0", "a5", "a6", "a7"]
+    builder.lines = ["v0 = torch.pow(a0, 2)", "v1 = v0.view(1, -1, 1, 7)", "v1.scatter_(0, a5, a6)", "v2 = a7 * 2"]
+    ret = "return v1, v2"
+    variants = []
+    for seed in range(40):
+        builder.rng = random.Random(seed)
+        builder.variant = builder.resized_inputs(ret)
+        if builder.variant:
+            variants.append(run_program(Program(builder.source(builder.lines, ret, final=True)), "cpu").error)
+        builder.variant = []
+    assert variants and set(variants) == {None}
+
+
+STRUCTURE = ("t_branch", "t_choice", "t_loop", "t_scalar", "t_helper", "t_grad_mode")
+
+
+def matrix_builder(seed: int, grad: bool) -> TensorProgramBuilder:
+    builder = TensorProgramBuilder(seed, "cpu")
+    builder.grad, builder.calls = grad, 1
+    builder.input_lines = [f"a0 = T.randn(3, 4, requires_grad={grad})"]
+    builder.input_names = ["a0"]
+    builder.input_counter = 1
+    builder.env = builder.execute([]) or {}
+    return builder
+
+
+@pytest.mark.parametrize("template", STRUCTURE)
+def test_every_control_flow_statement_runs_on_a_matrix(template):
+    failed = []
+    for seed in range(60):
+        builder = matrix_builder(seed, grad=seed % 2 == 0)
+        line = getattr(builder, template)()
+        if line is None or builder.execute([line], exact=True) is None:
+            failed.append((line, builder.last_error))
+    assert failed == []
+
+
+def test_generated_programs_hold_branches_loops_helpers_and_grad_modes():
+    sources = "\n".join(generate("tensor", seed, "cpu").source for seed in range(150))
+    for construct in ("    if ", "    for ", "    while ", "torch.cond(", "torch.where(", ".item()", "    def h"):
+        assert construct in sources, construct
+    assert "with torch.no_grad()" in sources and "with torch.inference_mode()" in sources
+
+
+def test_torch_cond_statements_run_uncompiled_with_their_backward():
+    builder = matrix_builder(0, grad=True)
+    builder.lines = ["v0 = torch.cond(a0.sum() > 0, lambda a: a.sin(), lambda a: a * a, (a0,))", "v0.mul_(2)"]
+    program = Program(builder.source(builder.lines, "return v0,", final=True))
+    assert run_program(program, "cpu").error is None
+
+
+def module_seeds(count: int) -> list[int]:
+    return [seed for seed in range(400) if TensorProgramBuilder(seed, "cpu").parts is not None][:count]
+
+
+def test_every_module_statement_runs_on_a_batch_of_images():
+    failed = []
+    for seed in range(80):
+        builder = TensorProgramBuilder(seed, "cpu")
+        builder.parts = ModuleParts(training=seed % 2 == 0)
+        builder.dtype, builder.calls = torch.float32, 1
+        builder.input_lines = ["a0 = T.randn(2, 3, 4, 5, requires_grad=True)"]
+        builder.input_names, builder.input_counter = ["a0"], 1
+        builder.env = builder.execute([]) or {}
+        line = module_statement(builder, builder.parts)
+        if line is not None and builder.execute([line]) is None:
+            failed.append((line, builder.parts.lines[-1], builder.last_error))
+    assert failed == []
+
+
+def test_module_programs_test_a_model_with_parameters_and_observe_its_state_and_grads():
+    sources = [generate("tensor", seed, "cpu").source for seed in module_seeds(6)]
+    assert all("class Model(torch.nn.Module):" in s and "def build():" in s for s in sources)
+    assert all("model.state_dict()" in s for s in sources)
+    assert any('{"grads": T.snap([p.grad for p in model.parameters()])}' in s for s in sources)
+    assert any("torch.nn.Linear(" in s or "torch.nn.Conv" in s or "torch.nn.BatchNorm" in s for s in sources)
+
+
+def test_module_programs_agree_with_dynamo_uncompiled():
+    statuses = [
+        check_program(generate("tensor", seed, "cpu"), "cpu", resolve_configs(["eager"], "cpu")).status
+        for seed in module_seeds(3)
+    ]
+    assert statuses == ["ok"] * 3
+
+
+@pytest.mark.parametrize("template", ("t_integer", "t_factory", "t_complex"))
+def test_every_value_statement_runs_on_integer_float_and_complex_inputs(template):
+    failed = []
+    for seed in range(60):
+        builder = TensorProgramBuilder(seed, "cpu")
+        builder.grad, builder.calls, builder.profile = False, 1, None
+        builder.input_lines = [
+            "a0 = T.randint(-4, 5, 3, 4, dtype=torch.int8)",
+            "a1 = T.randn(3, 4)",
+            "a2 = T.randn(3, 4, dtype=torch.complex64)",
+        ]
+        builder.input_names, builder.input_counter = ["a0", "a1", "a2"], 3
+        builder.env = builder.execute([]) or {}
+        line = getattr(builder, template)()
+        if line is None or builder.execute([line]) is None:
+            failed.append((line, builder.last_error))
+    assert failed == []
+
+
+def test_programs_name_their_value_profile():
+    sources = "\n".join(generate("tensor", seed, "cpu").source for seed in range(200))
+    for profile in ("special", "limits", "subnormal", "negative_zero"):
+        assert f"profile='{profile}'" in sources, profile
+
+
+def test_integer_values_that_near_their_limits_are_rejected_without_the_limits_profile():
+    builder = TensorProgramBuilder(0, "cpu")
+    builder.profile = None
+    assert builder.acceptable({"v0": torch.tensor([30], dtype=torch.int8)})
+    assert not builder.acceptable({"v0": torch.tensor([100], dtype=torch.int8)})
+    builder.profile = "limits"
+    assert builder.acceptable({"a0": torch.tensor([65000.0], dtype=torch.float16)})
+    assert not builder.acceptable({"v0": torch.tensor([float("inf")], dtype=torch.float16)})
+
+
+def test_a_few_programs_hold_a_large_input():
+    seeds = [seed for seed in range(300) if TensorProgramBuilder(seed, "cpu").large][:2]
+    assert seeds
+    for seed in seeds:
+        program = generate("tensor", seed, "cpu")
+        assert "VARIANTS" not in program.source
+        assert run_program(program, "cpu").error is None
+        assert any(s in program.source for s in ("4097", "131073", "10240", "2049", "513", "8193", "1025"))
+
+
+def test_module_statements_are_checked_over_the_extra_call_of_the_scenario():
+    builder = TensorProgramBuilder(0, "cpu")
+    builder.parts = ModuleParts(training=False, lines=["self.emb1 = torch.nn.Embedding(3, 2)"])
+    builder.dtype, builder.calls, builder.grad = torch.float32, 1, False
+    builder.input_lines = ["a0 = T.randint(0, 3, 4)"]
+    builder.input_names, builder.input_counter = ["a0"], 1
+    assert builder.execute(["v0 = m.emb1(a0)"]) is not None
+    assert builder.execute(["v0 = m.emb1(a0)", "a0.add_(3)"]) is None
