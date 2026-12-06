@@ -143,18 +143,25 @@ def test_reference_tensor_outside_float64_is_not_used_as_reference():
     assert compare_tensor("out", snap(eager), snap(compiled), snap(compiled.clone())) is not None
 
 
-def test_python_float_within_the_eager_error_of_float64_passes():
-    eager = [Leaf("a", "float", 9.5367431640625e-06), Leaf("b", "complex", complex(1e-6, 2.0))]
-    compiled = [Leaf("a", "float", 3.814697265625e-06), Leaf("b", "complex", complex(3e-6, 2.0))]
-    reference = [Leaf("a", "float", 1e-12), Leaf("b", "complex", complex(0.0, 2.0))]
+def test_python_float_within_three_times_the_uncompiled_error_passes():
+    eager = [Leaf("a", "float", 0.1 + 0.2), Leaf("b", "complex", complex(1.0, 1e-3 + 1e-12))]
+    compiled = [Leaf("a", "float", 0.3 - 2e-16), Leaf("b", "complex", complex(1.0, 1e-3 - 2e-12))]
+    reference = [Leaf("a", "float", 0.3), Leaf("b", "complex", complex(1.0, 1e-3))]
     assert compare_runs(eager, compiled, reference) == []
-    assert [m.path for m in compare_runs(eager, compiled, None)] == ["a", "b"]
 
 
-def test_python_float_far_from_float64_is_flagged_by_the_tensor_rule():
+def test_python_floats_follow_the_float64_rule_with_and_without_a_reference():
+    eager = [Leaf("a", "float", 1 / 3), Leaf("b", "float", 1e-6)]
+    compiled = [Leaf("a", "float", 1 / 3 * (1 + 5e-6)), Leaf("b", "float", 9e-6)]
+    for reference in (None, eager):
+        assert [m.path for m in compare_runs(eager, compiled, reference)] == ["a", "b"]
+
+
+def test_python_float_far_from_float64_is_flagged_with_both_values():
     found = compare_runs([Leaf("a", "float", 1.0)], [Leaf("a", "float", 1.5)], [Leaf("a", "float", 1.0)])
     assert len(found) == 1 and found[0].kind == "python" and found[0].severity == "gross"
-    assert "RMSE against float64" in found[0].detail
+    assert found[0].detail.startswith("uncompiled 1.0, compiled 1.5; error 0.5")
+    assert found[0].detail.endswith("float64 1.0")
 
 
 def test_exact_leaves_of_different_types_are_flagged():
@@ -188,3 +195,104 @@ def test_python_float_that_float64_confirms_keeps_the_exact_tolerance():
     for eager, compiled in ((1.0, 1.00005), (2.5e-05, -2.5e-05), (123.456, 123.46)):
         found = compare_runs([Leaf("a", "float", eager)], [Leaf("a", "float", compiled)], [Leaf("a", "float", eager)])
         assert [m.path for m in found] == ["a"], (eager, compiled)
+
+
+def test_tensor_on_another_device_is_flagged():
+    t = torch.ones(3)
+    found = compare_tensor(
+        "out", TensorSnapshot(t, False, "Tensor", "cuda"), TensorSnapshot(t, False, "Tensor", "cpu"), None
+    )
+    assert found is not None and found.kind == "device" and found.severity == "gross"
+
+
+FLOATING = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+COMPLEX = (torch.complex64, torch.complex128)
+
+
+def steps_up(t: torch.Tensor, count: int) -> torch.Tensor:
+    if t.is_complex():
+        return torch.complex(steps_up(t.real, count), t.imag)
+    for _ in range(count):
+        t = torch.nextafter(t, torch.full_like(t, math.inf))
+    return t
+
+
+def test_a_few_steps_of_the_dtype_pass_at_every_magnitude():
+    for dtype in FLOATING + COMPLEX:
+        for size in (1e-3, 1.0, 1e3):
+            eager = (torch.linspace(0.5, 2, 32, dtype=torch.float64) * size).to(dtype)
+            compiled = steps_up(eager, 4)
+            assert compare_tensor("out", snap(eager), snap(compiled), None) is None, (dtype, size)
+            reference = snap(eager.to(torch.complex128 if dtype in COMPLEX else torch.float64))
+            assert compare_tensor("out", snap(eager), snap(compiled), reference) is None, (dtype, size)
+
+
+def test_a_small_gradient_that_comes_back_halved_or_zero_is_flagged_in_every_dtype():
+    for dtype, size in ((torch.float16, 1e-2), (torch.bfloat16, 1e-1), (torch.float32, 1e-5), (torch.float64, 1e-12)):
+        eager = torch.full((8,), size, dtype=dtype)
+        reference = snap(eager.double())
+        for compiled in (eager / 2, torch.zeros_like(eager)):
+            found = compare_tensor("grad", snap(eager), snap(compiled), reference)
+            assert found is not None and found.kind == "value", dtype
+
+
+def test_one_wrong_element_in_a_large_tensor_is_flagged_in_every_dtype():
+    for dtype in FLOATING + COMPLEX:
+        eager = torch.randn(4096, generator=torch.Generator().manual_seed(0), dtype=torch.float64).to(dtype)
+        compiled = eager.clone()
+        compiled[17] += 0.25
+        reference = snap(eager.to(torch.complex128 if dtype in COMPLEX else torch.float64))
+        found = compare_tensor("out", snap(eager), snap(compiled), reference)
+        assert found is not None and found.detail.startswith("1 of "), dtype
+
+
+def test_a_cancelled_element_passes_within_three_times_the_uncompiled_error():
+    reference = torch.tensor([1e-9, 1.0, -2.0, 3.0], dtype=torch.float64)
+    eager = reference.float()
+    eager[0] = 4e-6
+    within, beyond = eager.clone(), eager.clone()
+    within[0] = -1e-5
+    beyond[0] = 2e-4
+    assert compare_tensor("out", snap(eager), snap(within), snap(reference)) is None
+    assert compare_tensor("out", snap(eager), snap(beyond), snap(reference)) is not None
+
+
+def test_without_float64_a_difference_below_the_floor_of_the_dtype_passes():
+    for dtype in FLOATING:
+        eps = torch.finfo(dtype).eps
+        eager = torch.zeros(4, dtype=dtype)
+        assert compare_tensor("out", snap(eager), snap(eager + 4 * eps), None) is None, dtype
+        assert compare_tensor("out", snap(eager), snap(eager + 64 * eps), None) is not None, dtype
+
+
+def test_a_tensor_of_zeros_allows_the_floor_also_with_float64():
+    eager = torch.zeros(4)
+    compiled = eager.clone()
+    compiled[3] = 6.4e-8
+    assert compare_tensor("out", snap(eager), snap(compiled), snap(eager.double())) is None
+
+
+def test_an_element_where_float64_took_another_path_falls_back_to_the_direct_comparison():
+    reference = torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64)
+    eager = torch.tensor([5.0, 2.0, 3.0])
+    agreeing = eager.clone()
+    agreeing[0] = steps_up(agreeing[0], 2)
+    wrong = eager.clone()
+    wrong[0] = 4.0
+    assert compare_tensor("out", snap(eager), snap(agreeing), snap(reference)) is None
+    assert compare_tensor("out", snap(eager), snap(wrong), snap(reference)) is not None
+
+
+def test_signed_zeros_differ_where_float64_agrees_with_the_uncompiled_sign():
+    for dtype in FLOATING:
+        eager = torch.tensor([0.0, 1.0], dtype=dtype)
+        compiled = torch.tensor([-0.0, 1.0], dtype=dtype)
+        found = compare_tensor("out", snap(eager), snap(compiled), snap(eager.double()))
+        assert found is not None and found.kind == "signed-zero" and found.severity == "precision", dtype
+
+
+def test_float16_nextafter_that_returns_its_input_is_flagged_by_the_sign_of_zero():
+    x = torch.tensor([[-0.0, -1.0], [0.0, 2.0], [1.0, -2.0]], dtype=torch.float16).t()
+    eager = torch.nextafter(x, torch.zeros_like(x))
+    found = compare_tensor("out", snap(eager), snap(x), snap(eager.double()))
+    assert found is not None and found.kind == "signed-zero"

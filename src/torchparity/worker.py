@@ -5,25 +5,62 @@ import traceback
 from dataclasses import replace
 from pathlib import Path
 
-from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+import torch
+import torch._dynamo
+import torch._inductor.config
 
 from torchparity.check_program import check_program
-from torchparity.compile_configs import resolve_configs
+from torchparity.compile_configs import resolve_configs, sampled_configs
 from torchparity.generators import generate
 from torchparity.program_loader import Program
 
 MAX_RESIDENT_MB = float(os.environ.get("TORCHPARITY_MAX_RESIDENT_MB", "2000"))
 CUDA_FAILURES = ("CUDA error", "CUDA driver error", "CUDA out of memory", "AcceleratorError")
+ENVIRONMENT_FAILURES = ("file too short", "invalid ELF header", "busy or unavailable")
 
 
-def serve(conn, folder: str, current: str, tmp: str) -> None:
+def torch_settings() -> dict:
+    """Return the global settings of PyTorch that a program can change."""
+    return {
+        "default_dtype": torch.get_default_dtype(),
+        "grad": torch.is_grad_enabled(),
+        "deterministic": torch.are_deterministic_algorithms_enabled(),
+        "deterministic_warn_only": torch.is_deterministic_algorithms_warn_only_enabled(),
+        "matmul_precision": torch.get_float32_matmul_precision(),
+        "cuda_matmul_tf32": torch.backends.cuda.matmul.allow_tf32,
+        "cudnn": (torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark, torch.backends.cudnn.allow_tf32),
+        "flush_denormal": float((torch.tensor([1e-40]) * 1.0)[0]) == 0.0,
+        "anomaly": torch.is_anomaly_enabled(),
+        "threads": torch.get_num_threads(),
+        "dynamo": torch._dynamo.config.save_config(),
+        "inductor": torch._inductor.config.save_config(),
+    }
+
+
+def restore_torch_settings(saved: dict) -> None:
+    """Set the global settings of PyTorch back to those that torch_settings returned."""
+    torch.set_default_dtype(saved["default_dtype"])
+    torch.set_grad_enabled(saved["grad"])
+    torch.use_deterministic_algorithms(saved["deterministic"], warn_only=saved["deterministic_warn_only"])
+    torch.set_float32_matmul_precision(saved["matmul_precision"])
+    torch.backends.cuda.matmul.allow_tf32 = saved["cuda_matmul_tf32"]
+    cudnn = torch.backends.cudnn
+    cudnn.deterministic, cudnn.benchmark, cudnn.allow_tf32 = saved["cudnn"]
+    torch.set_flush_denormal(saved["flush_denormal"])
+    torch.autograd.set_detect_anomaly(saved["anomaly"])
+    torch.set_num_threads(saved["threads"])
+    torch._dynamo.config.load_config(saved["dynamo"])
+    torch._inductor.config.load_config(saved["inductor"])
+
+
+def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
     """Answer check jobs from the parent process until it sends None."""
     folder_path = Path(folder)
     folder_path.mkdir(parents=True, exist_ok=True)
     Path(tmp).mkdir(exist_ok=True)
-    # Keep the default Inductor cache out of tmp, which the pool deletes after a kill.
-    os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", default_cache_dir())
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = cache
     tempfile.tempdir = tmp
+    settings = torch_settings()
     log = os.open(folder_path / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     os.dup2(log, 1)
     os.dup2(log, 2)
@@ -35,11 +72,21 @@ def serve(conn, folder: str, current: str, tmp: str) -> None:
         if job is None:
             return
         result = run_job(job, Path(current))
-        broken = result["verdict"]["status"] == "generator-error" or _cuda_failed(result["verdict"])
-        result["recycle"] = broken or _resident_mb() > MAX_RESIDENT_MB
+        changed = torch_settings() != settings
+        if changed:
+            restore_torch_settings(settings)
+            changed = torch_settings() != settings
+        broken = result["verdict"]["status"] in ("generator-error", "environment") or _cuda_failed(result["verdict"])
+        result["recycle"] = broken or changed or _resident_mb() > MAX_RESIDENT_MB
         conn.send(result)
         if result["recycle"]:
             return
+
+
+def _environment_failure(verdict: dict) -> str | None:
+    """Return the error of a check that a broken Inductor cache or a busy GPU caused, or None."""
+    errors = [verdict.get("eager_error") or ""] + [f.get("error") or "" for f in verdict.get("findings", [])]
+    return next((e for e in errors for marker in ENVIRONMENT_FAILURES if marker in e), None)
 
 
 def _cuda_failed(verdict: dict) -> bool:
@@ -56,7 +103,11 @@ def _resident_mb() -> float:
 
 
 def run_job(job: dict, current: Path) -> dict:
-    """Generate the program of a job if needed, save it, check it, and return the result."""
+    """Generate the program of a job if needed, save it, check it, and return the result.
+
+    The file stage.txt beside current names the run in progress, for the report of a crash.
+    """
+    stage = current.with_name("stage.txt")
     start = time.perf_counter()
     result = {"id": job["id"], "family": job.get("family"), "seed": job.get("seed"), "device": job["device"]}
     try:
@@ -68,6 +119,8 @@ def run_job(job: dict, current: Path) -> dict:
         result["name"] = program.name
         current.write_text(program.source)
         names = job.get("configs") or program.meta.get("configs") or ["inductor"]
+        if not job.get("configs") and job.get("seed") is not None:
+            names = sampled_configs(names, job["seed"])
         configs = resolve_configs(names, job["device"])
         if job.get("inference"):
             configs = [replace(config, inference=True) for config in configs]
@@ -78,8 +131,17 @@ def run_job(job: dict, current: Path) -> dict:
             seed=job.get("run_seed", 0),
             repeat_eager=job.get("repeat_eager", True),
             invalid_inputs=job.get("invalid_inputs", program.meta.get("invalid_inputs", False)),
+            on_stage=lambda name: stage.write_text(name),
         )
         result["verdict"] = verdict.to_dict()
+        failure = _environment_failure(result["verdict"])
+        if failure is not None:
+            result["verdict"] = {
+                "status": "environment",
+                "device": job["device"],
+                "findings": [],
+                "eager_error": f"the environment failed, not the program: {failure}",
+            }
     except Exception as exc:
         result["verdict"] = {
             "status": "generator-error",

@@ -103,7 +103,7 @@ def inputs_resized(T):
 def nudges(gm, example_inputs):
     def run(*args):
         zero = sum(0 * a.sum() for a in args if isinstance(a, torch.Tensor) and a.requires_grad)
-        return tuple(o + 5e-5 + zero if isinstance(o, torch.Tensor) else o for o in gm(*args))
+        return tuple(o * (1 + 2.5e-7) + zero if isinstance(o, torch.Tensor) else o for o in gm(*args))
 
     return run
 

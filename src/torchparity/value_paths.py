@@ -1,11 +1,10 @@
-import math
 import re
 from dataclasses import dataclass
 from typing import Any
 
 import torch
 
-from torchparity.tensor_inputs import TensorSnapshot, slot_names, snapshot
+from torchparity.tensor_inputs import OpaqueSnapshot, TensorSnapshot, slot_names, snapshot
 
 _ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 _MODULE = re.compile(r"torchparity_program_\d+")
@@ -38,6 +37,9 @@ def _collect_leaves(value: Any, path: str, leaves: list[Leaf], depth: int) -> No
     if isinstance(value, torch.Tensor):
         leaves.append(Leaf(path, "tensor", snapshot(value)))
         return
+    if isinstance(value, OpaqueSnapshot):
+        leaves.append(Leaf(path, "repr", normalize_repr(value.text)))
+        return
     if value is None or isinstance(value, (bool, int, str, bytes)):
         leaves.append(Leaf(path, "exact", value))
         return
@@ -54,7 +56,7 @@ def _collect_leaves(value: Any, path: str, leaves: list[Leaf], depth: int) -> No
         leaves.append(Leaf(path, "exact", ("Size", tuple(value))))
         return
     if isinstance(value, BaseException):
-        leaves.append(Leaf(path, "exact", ("exception", type(value).__name__, _normalize_repr(str(value)))))
+        leaves.append(Leaf(path, "exact", ("exception", type(value).__name__, normalize_repr(str(value)))))
         return
     if isinstance(value, tuple) and hasattr(value, "_fields"):
         fields: tuple = value._fields  # pyright: ignore[reportAttributeAccessIssue]
@@ -86,21 +88,13 @@ def _collect_leaves(value: Any, path: str, leaves: list[Leaf], depth: int) -> No
         for name, item in attributes.items():
             _collect_leaves(item, f"{path}.{name}", leaves, depth + 1)
         return
-    leaves.append(Leaf(path, "repr", _normalize_repr(repr(value))))
+    leaves.append(Leaf(path, "repr", normalize_repr(repr(value))))
 
 
 def _key_text(value: Any) -> str:
-    return repr(value) if isinstance(value, _PLAIN) else _normalize_repr(repr(value))
+    return repr(value) if isinstance(value, _PLAIN) else normalize_repr(repr(value))
 
 
-def _normalize_repr(text: str) -> str:
+def normalize_repr(text: str) -> str:
+    """Remove the memory addresses and the program module names that differ between runs."""
     return _MODULE.sub("program", _ADDRESS.sub("", text))
-
-
-def same_float(a: float, b: float, rel: float = 1e-6, abs_: float = 1e-9) -> bool:
-    """Return whether two Python floats agree, with NaN equal to NaN."""
-    if math.isnan(a) or math.isnan(b):
-        return math.isnan(a) and math.isnan(b)
-    if math.isinf(a) or math.isinf(b):
-        return a == b
-    return math.isclose(a, b, rel_tol=rel, abs_tol=abs_)
