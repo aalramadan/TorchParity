@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import time
 import traceback
 from dataclasses import replace
@@ -11,6 +12,11 @@ from torchparity.check_program import check_program
 from torchparity.compile_configs import resolve_configs
 from torchparity.generators import generate
 from torchparity.program_loader import Program
+
+try:
+    import tqdm
+except ImportError:
+    tqdm = None
 
 MAX_RESIDENT_MB = float(os.environ.get("TORCHPARITY_MAX_RESIDENT_MB", "2000"))
 CUDA_FAILURES = ("CUDA error", "CUDA driver error", "CUDA out of memory", "AcceleratorError")
@@ -24,6 +30,9 @@ def serve(conn, folder: str, current: str, tmp: str) -> None:
     # Keep the default Inductor cache out of tmp, which the pool deletes after a kill.
     os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", default_cache_dir())
     tempfile.tempdir = tmp
+    if tqdm is not None:
+        # The default lock of tqdm is a named semaphore, which a killed worker leaks.
+        tqdm.tqdm.set_lock(threading.RLock())
     log = os.open(folder_path / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     os.dup2(log, 1)
     os.dup2(log, 2)

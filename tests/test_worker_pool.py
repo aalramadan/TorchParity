@@ -171,3 +171,19 @@ def test_pool_replaces_a_recycled_worker_without_waiting_for_its_exit(tmp_path, 
         assert waits == []
     finally:
         pool.close()
+
+
+PROGRESS_BAR = (
+    "import os\nimport torch\nfrom tqdm import tqdm\n\ndef fn(x):\n    return x + 1\n\n"
+    "def inputs(T):\n    before = set(os.listdir('/dev/shm'))\n    tqdm(total=1, disable=True)\n"
+    "    assert not [n for n in set(os.listdir('/dev/shm')) - before if n.startswith('sem.mp-')]\n"
+    "    return T.randn(3)\n"
+)
+
+
+def test_progress_bars_in_workers_create_no_semaphore_that_a_kill_would_leak(tmp_path):
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    try:
+        assert run(pool, [PROGRESS_BAR]) == ["ok"]
+    finally:
+        pool.close()
