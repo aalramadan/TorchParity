@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 
 import torch
 
+from torchparity.onnxruntime_backend import onnxruntime_backend
+
 
 @dataclass(frozen=True)
 class Config:
@@ -50,6 +52,7 @@ CONFIGS = {
             cpu_only=True,
             inference=True,
         ),
+        Config("onnxruntime", backend=onnxruntime_backend, dynamic=False, cpu_only=True, inference=True),
     )
 }
 
