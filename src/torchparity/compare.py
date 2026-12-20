@@ -36,15 +36,20 @@ class Mismatch:
         return found
 
 
-def compare_runs(eager: list[Leaf], compiled: list[Leaf], reference: list[Leaf] | None) -> list[Mismatch]:
-    """Compare the leaves of a compiled run with those of the eager run, judged by the float64 run."""
+def compare_runs(
+    eager: list[Leaf], compiled: list[Leaf], reference: list[Leaf] | None, values: bool = True
+) -> list[Mismatch]:
+    """Compare the leaves of a compiled run with those of the eager run, judged by the float64 run.
+
+    Without values, tensors are compared by dtype, shape, type, and requires_grad alone.
+    """
     by_path = {leaf.path: leaf for leaf in reference} if reference is not None else {}
     found: list[Mismatch] = []
     for e, c in zip(eager, compiled, strict=False):
         if e.path != c.path:
             break
         r = by_path.get(e.path)
-        mismatch = compare_leaf(e, c, r)
+        mismatch = compare_leaf(e, c, r, values)
         if mismatch is not None:
             if reference is not None and r is None:
                 mismatch.detail += "; the float64 run has no leaf at this path"
@@ -72,7 +77,7 @@ def _leaf_summary(leaf: Leaf) -> str:
     return text if len(text) <= 80 else text[:77] + "..."
 
 
-def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None) -> Mismatch | None:
+def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None, values: bool = True) -> Mismatch | None:
     """Compare one leaf of the eager run with the same leaf of a compiled run."""
     if e.kind != c.kind:
         if _zero_grad_for_none(e, c):
@@ -80,7 +85,7 @@ def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None) -> Mismatch | None:
         return Mismatch(e.path, "type", "gross", f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}")
     if e.kind == "tensor":
         ref = r.value if r is not None and r.kind == "tensor" else None
-        found = compare_tensor(e.path, e.value, c.value, ref)
+        found = compare_tensor(e.path, e.value, c.value, ref, values)
         if found is not None:
             found.dtype = str(e.value.tensor.dtype).removeprefix("torch.")
         return found
@@ -130,7 +135,9 @@ def _zero_grad_for_none(e: Leaf, c: Leaf) -> bool:
     return not bool(c.value.tensor.count_nonzero())
 
 
-def compare_tensor(path: str, e: TensorSnapshot, c: TensorSnapshot, r: TensorSnapshot | None) -> Mismatch | None:
+def compare_tensor(
+    path: str, e: TensorSnapshot, c: TensorSnapshot, r: TensorSnapshot | None, values: bool = True
+) -> Mismatch | None:
     """Compare two tensors; a value difference counts only if the float64 run sides with eager."""
     et, ct = e.tensor, c.tensor
     if et.dtype != ct.dtype:
@@ -146,7 +153,7 @@ def compare_tensor(path: str, e: TensorSnapshot, c: TensorSnapshot, r: TensorSna
             "gross",
             f"uncompiled requires_grad={e.requires_grad}, compiled requires_grad={c.requires_grad}",
         )
-    if et.numel() == 0:
+    if et.numel() == 0 or not values:
         return None
     rt = r.tensor if r is not None and r.tensor.shape == et.shape else None
     if not (et.is_floating_point() or et.is_complex()):

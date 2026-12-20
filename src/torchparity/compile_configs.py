@@ -18,6 +18,8 @@ class Config:
     cuda_only: bool = False
     cpu_only: bool = False
     inference: bool = False
+    # Compiled code that draws its own random numbers cannot match the values that eager draws.
+    own_random: bool = False
 
     def compile(self, target):
         """Return the compiled form of a function or module."""
@@ -38,12 +40,12 @@ CONFIGS = {
         Config("eager", backend="eager"),
         Config("aot_eager", backend="aot_eager"),
         Config("aot_eager_decomp_partition", backend="aot_eager_decomp_partition"),
-        Config("inductor"),
-        Config("inductor-dynamic", dynamic=True),
-        Config("inductor-max-autotune", mode="max-autotune-no-cudagraphs", cuda_only=True),
-        Config("inductor-cudagraphs", mode="reduce-overhead", cuda_only=True),
-        Config("inductor-cpp-wrapper", options=(("cpp_wrapper", True),), cpu_only=True),
-        Config("inductor-freezing", options=(("freezing", True),), inference=True),
+        Config("inductor", own_random=True),
+        Config("inductor-dynamic", dynamic=True, own_random=True),
+        Config("inductor-max-autotune", mode="max-autotune-no-cudagraphs", cuda_only=True, own_random=True),
+        Config("inductor-cudagraphs", mode="reduce-overhead", cuda_only=True, own_random=True),
+        Config("inductor-cpp-wrapper", options=(("cpp_wrapper", True),), cpu_only=True, own_random=True),
+        Config("inductor-freezing", options=(("freezing", True),), inference=True, own_random=True),
         Config("inductor-fallback-random", options=(("fallback_random", True),)),
         Config(
             "openvino",
@@ -51,8 +53,16 @@ CONFIGS = {
             options=(("device", "CPU"), ("config", (("INFERENCE_PRECISION_HINT", "f32"),))),
             cpu_only=True,
             inference=True,
+            own_random=True,
         ),
-        Config("onnxruntime", backend=onnxruntime_backend, dynamic=False, cpu_only=True, inference=True),
+        Config(
+            "onnxruntime",
+            backend=onnxruntime_backend,
+            dynamic=False,
+            cpu_only=True,
+            inference=True,
+            own_random=True,
+        ),
     )
 }
 

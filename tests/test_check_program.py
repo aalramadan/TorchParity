@@ -327,6 +327,40 @@ def test_random_programs_are_judged_without_float64():
     assert any("no float64 reference" in d for d in details)
 
 
+def test_random_values_are_not_compared_under_configurations_that_draw_their_own():
+    config = Config("own-draws", backend=scaled_backend, own_random=True)
+    verdict = check_program(Program(RANDOM), "cpu", [config])
+    assert verdict.status == "ok", verdict.findings
+
+
+def reshaped_backend(gm, example_inputs):
+    def run(*args):
+        return [o.reshape(-1, 1) if isinstance(o, torch.Tensor) else o for o in gm(*args)]
+
+    return run
+
+
+def test_random_programs_keep_their_shape_checks_under_configurations_that_draw_their_own():
+    config = Config("own-draws", backend=reshaped_backend, own_random=True)
+    verdict = check_program(Program(RANDOM), "cpu", [config])
+    assert verdict.status == "mismatch"
+    assert any(m["kind"] == "shape" for f in verdict.findings for m in f["mismatches"])
+
+
+@pytest.mark.parametrize(
+    ("name", "own_random"),
+    [
+        ("inductor", True),
+        ("onnxruntime", True),
+        ("openvino", True),
+        ("inductor-fallback-random", False),
+        ("aot_eager", False),
+    ],
+)
+def test_configurations_that_draw_their_own_random_numbers_are_marked(name, own_random):
+    assert CONFIGS[name].own_random is own_random
+
+
 @pytest.mark.parametrize("layout", ["", ".transpose(2, 3)", ".contiguous(memory_format=torch.channels_last)"])
 def test_wrong_gradients_of_non_leaf_inputs_are_flagged(layout):
     source = NON_LEAF_GRAD.replace("{layout}", layout)

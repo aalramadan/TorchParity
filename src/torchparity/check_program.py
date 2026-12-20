@@ -216,7 +216,8 @@ def check_program(
             if "CUDA error" in (compiled.error or "") or "AcceleratorError" in (compiled.error or ""):
                 break
             continue
-        mismatches = compare_runs(plain.leaves, compiled.leaves, reference)
+        values = not (plain.random_draws and config.own_random)
+        mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values)
         if mismatches:
             severity = "gross" if any(m.severity == "gross" for m in mismatches) else "precision"
             findings.append(
