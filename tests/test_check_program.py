@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from torchparity.check_program import check_program, run_program
+from torchparity.check_program import _error_summary, check_program, run_program
 from torchparity.compile_configs import CONFIGS, Config, resolve_configs
 from torchparity.program_loader import Program
 
@@ -451,3 +451,21 @@ def test_inference_configuration_that_eager_cannot_run_without_grad_is_reported_
     assert verdict.status == "ok"
     skipped = verdict.to_dict()["skipped"]
     assert skipped[0]["config"] == "inference" and "grad" in skipped[0]["reason"]
+
+
+def test_error_summary_follows_the_causes_of_an_onnx_conversion_error():
+    class ConversionError(Exception):
+        pass
+
+    class DispatchError(Exception):
+        pass
+
+    try:
+        try:
+            raise DispatchError("No ONNX function found for <OpOverload(op='prims.frexp', overload='default')>")
+        except DispatchError as inner:
+            raise ConversionError("Failed to convert the exported program to an ONNX model.\nNext steps") from inner
+    except ConversionError as exc:
+        summary = _error_summary(exc)
+
+    assert summary.startswith("ConversionError: DispatchError: No ONNX function found for <OpOverload(op='prims.frexp'")

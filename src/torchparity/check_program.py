@@ -169,7 +169,7 @@ def run_program(
 
 def _error_summary(exc: BaseException) -> str:
     cause = getattr(exc, "inner_exception", None) or exc.__cause__
-    if cause is not None and type(exc).__name__ in ("BackendCompilerFailed", "InductorError"):
+    if cause is not None and type(exc).__name__ in ("BackendCompilerFailed", "InductorError", "ConversionError"):
         return f"{type(exc).__name__}: {_error_summary(cause)}"
     text = [line for line in str(exc).strip().splitlines() if line.strip()]
     head = text[0] if text else ""
