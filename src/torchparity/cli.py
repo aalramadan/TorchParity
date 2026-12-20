@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 
 from torchparity.check_program import check_program
-from torchparity.compile_configs import resolve_configs
+from torchparity.compile_configs import CONFIGS, resolve_configs
 from torchparity.findings import group_findings, reduce_run, triage_groups
 from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices
 from torchparity.program_loader import Program
@@ -30,6 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     fuzz.add_argument("--seed", type=int, default=0, help="first seed")
     fuzz.add_argument("--cuda-share", type=float, default=0.6)
     fuzz.add_argument("--max-programs", type=int)
+    fuzz.add_argument(
+        "--configs",
+        default="",
+        help="compile every program under these comma-separated configurations, such as openvino,"
+        " in place of the ones that each program picks",
+    )
 
     check = sub.add_parser("check", help="check one program file")
     check.add_argument("program", type=Path)
@@ -88,8 +94,23 @@ def main(argv: list[str] | None = None) -> int:
         devices = family_devices(args.family, available)
         if not devices:
             parser.error(f"the {args.family} family runs only on {', '.join(FAMILY_DEVICES[args.family])}")
+        configs = tuple(c for c in args.configs.split(",") if c)
+        unknown = [c for c in configs if c not in CONFIGS]
+        if unknown:
+            parser.error(f"unknown configurations: {', '.join(unknown)}; known: {', '.join(CONFIGS)}")
+        usable = [c for c in configs if any(resolve_configs([c], d) for d in devices)]
+        if configs and not usable:
+            parser.error(f"none of the configurations {', '.join(configs)} runs on {', '.join(devices)}")
         campaign(
-            args.family, args.out, args.workers, args.minutes, devices, args.seed, args.cuda_share, args.max_programs
+            args.family,
+            args.out,
+            args.workers,
+            args.minutes,
+            devices,
+            args.seed,
+            args.cuda_share,
+            args.max_programs,
+            configs,
         )
         return 0
     if args.command == "check":

@@ -67,3 +67,9 @@ def test_campaign_jobs_split_seeds_between_devices_by_the_cuda_share():
     devices = [j["device"] for j in itertools.islice(campaign_jobs("tensor", ("cpu", "cuda"), 0, 0.6, 1.0), 1000)]
     assert devices.count("cuda") == 600
     assert {j["device"] for j in itertools.islice(campaign_jobs("python", ("cpu",), 0, 0.6, 1.0), 20)} == {"cpu"}
+
+
+def test_campaign_jobs_carry_the_requested_configurations():
+    jobs = list(itertools.islice(campaign_jobs("tensor", ("cpu",), 0, 0.6, 1.0, ("openvino",)), 3))
+    assert [j["configs"] for j in jobs] == [["openvino"]] * 3
+    assert "configs" not in next(campaign_jobs("tensor", ("cpu",), 0, 0.6, 1.0))

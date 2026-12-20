@@ -72,6 +72,23 @@ def test_fuzz_passes_the_devices_that_the_family_can_use(tmp_path, calls, monkey
     assert calls[0][1][4] == ("cpu",)
 
 
+def test_fuzz_passes_the_requested_configurations(tmp_path, calls):
+    assert main(["fuzz", "--out", str(tmp_path), "--devices", "cpu", "--configs", "openvino"]) == 0
+    assert calls[0][1][-1] == ("openvino",)
+
+
+def test_fuzz_rejects_an_unknown_configuration(tmp_path, calls, capsys):
+    assert "tvm" in usage_error(["fuzz", "--out", str(tmp_path), "--devices", "cpu", "--configs", "tvm"], capsys)
+    assert calls == []
+
+
+def test_fuzz_rejects_configurations_that_no_requested_device_runs(tmp_path, calls, capsys, monkeypatch):
+    monkeypatch.setattr(cli.torch.cuda, "is_available", lambda: True)
+    argv = ["fuzz", "--out", str(tmp_path), "--devices", "cuda", "--configs", "openvino"]
+    assert "openvino" in usage_error(argv, capsys)
+    assert calls == []
+
+
 def test_groups_prints_the_configuration_and_section_of_each_group(tmp_path, monkeypatch, capsys):
     group = {
         "backend": "inductor",

@@ -25,7 +25,8 @@ class Config:
         if self.dynamic is not None:
             kwargs["dynamic"] = self.dynamic
         if self.options:
-            kwargs["options"] = dict(self.options)
+            # OpenVINO reads its properties from a dict under "config", which a frozen Config cannot hold.
+            kwargs["options"] = {k: dict(v) if k == "config" else v for k, v in self.options}
         return torch.compile(target, **kwargs)
 
 
@@ -42,6 +43,13 @@ CONFIGS = {
         Config("inductor-cpp-wrapper", options=(("cpp_wrapper", True),), cpu_only=True),
         Config("inductor-freezing", options=(("freezing", True),), inference=True),
         Config("inductor-fallback-random", options=(("fallback_random", True),)),
+        Config(
+            "openvino",
+            backend="openvino",
+            options=(("device", "CPU"), ("config", (("INFERENCE_PRECISION_HINT", "f32"),))),
+            cpu_only=True,
+            inference=True,
+        ),
     )
 }
 

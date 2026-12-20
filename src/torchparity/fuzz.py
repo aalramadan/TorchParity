@@ -37,15 +37,28 @@ def family_devices(family: str, devices: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(d for d in devices if d in FAMILY_DEVICES.get(family, devices))
 
 
-def campaign_jobs(family: str, devices: tuple[str, ...], first_seed: int, cuda_share: float, timeout: float):
-    """Yield one job per seed, alternating devices by the share of seeds that run on the GPU."""
+def campaign_jobs(
+    family: str,
+    devices: tuple[str, ...],
+    first_seed: int,
+    cuda_share: float,
+    timeout: float,
+    configs: tuple[str, ...] = (),
+):
+    """Yield one job per seed, alternating devices by the share of seeds that run on the GPU.
+
+    Jobs with configs run under those configurations in place of the ones that each program picks.
+    """
     allowed = family_devices(family, devices)
     for i, seed in enumerate(itertools.count(first_seed)):
         if "cuda" in allowed and "cpu" in allowed:
             device = "cuda" if (seed * 7919) % 1000 < cuda_share * 1000 else "cpu"
         else:
             device = allowed[0]
-        yield {"id": i, "family": family, "seed": seed, "device": device, "timeout": timeout}
+        job = {"id": i, "family": family, "seed": seed, "device": device, "timeout": timeout}
+        if configs:
+            job["configs"] = list(configs)
+        yield job
 
 
 def campaign(
@@ -57,6 +70,7 @@ def campaign(
     first_seed: int = 0,
     cuda_share: float = 0.6,
     max_jobs: int | None = None,
+    configs: tuple[str, ...] = (),
 ) -> Counter:
     """Generate and check programs of a family for a number of minutes and save every finding."""
     out.mkdir(parents=True, exist_ok=True)
@@ -103,7 +117,7 @@ def campaign(
             )
 
     pool = WorkerPool(workers, out / "workers", timeout, FAMILY_RECYCLE.get(family, 200))
-    source = campaign_jobs(family, devices, first_seed, cuda_share, timeout)
+    source = campaign_jobs(family, devices, first_seed, cuda_share, timeout, configs)
     if max_jobs is not None:
         source = itertools.islice(source, max_jobs)
     try:
