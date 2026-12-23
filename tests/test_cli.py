@@ -512,3 +512,13 @@ def test_the_help_of_fuzz_run_and_reduce_lists_the_exit_codes(command, capsys):
         main([command, "--help"])
     out = capsys.readouterr().out
     assert all(f"\n  {code} " in out for code in (0, 1, 2, 130))
+
+
+def test_run_passes_its_reduction_minutes_to_the_reduction(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "campaign", lambda *args: None)
+    monkeypatch.setattr(cli, "reduce_run", lambda run, workers, **kwargs: seen.update(kwargs))
+    monkeypatch.setattr(cli, "complete_reductions", lambda run, workers: None)
+    monkeypatch.setattr(cli, "group_findings", lambda run: [])
+    assert main(["run", "--out", str(tmp_path), "--devices", "cpu", "--reduce-minutes", "2"]) == 0
+    assert seen == {"minutes": 2.0}

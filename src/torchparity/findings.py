@@ -1,5 +1,6 @@
 import time
 from collections import defaultdict
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
@@ -65,6 +66,7 @@ def cluster_key(verdict: dict) -> tuple | None:
 
 
 PER_GROUP = 2
+PROGRESS_SECONDS = 30.0
 NOT_REPEATED = "the first check of the reduction did not show the difference"
 SAME_GROUP = "same group, not reduced"
 
@@ -103,10 +105,50 @@ def reduce_plan(
     return chosen, skipped
 
 
+class ProgressPool:
+    """The pool of one reduction, which prints its progress now and then and sends no check after a deadline."""
+
+    def __init__(self, pool, deadline: float | None, progress: Callable[[], str]):
+        self.pool = pool
+        self.workers = pool.workers
+        self.deadline = deadline
+        self.progress = progress
+        self.stopped = False
+        self.last = time.time()
+
+    def run(self, jobs: Iterator[dict], on_result: Callable[[dict], None]) -> None:
+        """Pass the jobs to the pool until the deadline, and print the progress at most every PROGRESS_SECONDS."""
+
+        def until_deadline():
+            for job in jobs:
+                if self.deadline is not None and time.time() >= self.deadline:
+                    self.stopped = True
+                    return
+                yield job
+
+        def reported(result: dict) -> None:
+            on_result(result)
+            now = time.time()
+            if now - self.last >= PROGRESS_SECONDS:
+                self.last = now
+                print(self.progress(), flush=True)
+
+        self.pool.run(until_deadline(), reported)
+
+
 def reduce_run(
-    run: Path, workers: int, limit: int | None = None, timeout: float = 300.0, per_group: int | None = PER_GROUP
+    run: Path,
+    workers: int,
+    limit: int | None = None,
+    timeout: float = 300.0,
+    per_group: int | None = PER_GROUP,
+    minutes: float | None = None,
 ) -> list[dict]:
-    """Reduce the findings of a run, one finding per worker at a time, at most per_group in each group."""
+    """Reduce the findings of a run, one finding per worker at a time, at most per_group in each group.
+
+    With minutes, no finding starts after the limit, and a reduction in progress keeps the smallest program found.
+    """
+    deadline = None if minutes is None else time.time() + minutes * 60
     chosen, skipped = reduce_plan(run, limit, per_group)
     count = max(1, min(workers, len(chosen)))
     budget = "every finding" if per_group is None else f"at most {per_group} findings of each group"
@@ -116,9 +158,11 @@ def reduce_run(
         pools.put(WorkerPool(1, run / "reduce-workers" / str(i), timeout, recycle=400))
 
     def reduce_one(job: tuple[Path, Target]) -> dict | None:
+        if deadline is not None and time.time() >= deadline:
+            return None
         pool = pools.get()
         try:
-            return reduce_finding(*job, pool)
+            return reduce_finding(*job, pool, deadline)
         finally:
             pools.put(pool)
 
@@ -126,7 +170,7 @@ def reduce_run(
     attempted: set[Path] = set()
     try:
         # A group whose chosen findings failed their first check gets the next of its findings in another round.
-        while chosen:
+        while chosen and (deadline is None or time.time() < deadline):
             attempted |= {folder for folder, _ in chosen}
             with ThreadPoolExecutor(count) as threads:
                 done += [d for d in threads.map(reduce_one, chosen) if d]
@@ -135,6 +179,14 @@ def reduce_run(
     finally:
         while not pools.empty():
             pools.get().close()
+    if deadline is not None and time.time() >= deadline:
+        left = len(reduce_plan(run, None, per_group)[0])
+        if left:
+            print(
+                f"stopped at the limit of {minutes:g} minutes; torchparity reduce {run} reduces the "
+                f"{_count(left, 'finding')} left",
+                flush=True,
+            )
     for folder in skipped:
         write_json(folder / "reduced.json", {"reproduced": False, "reason": SAME_GROUP})
     if skipped:
@@ -143,12 +195,25 @@ def reduce_run(
     return done
 
 
-def reduce_finding(folder: Path, target: Target, pool) -> dict | None:
-    """Reduce one finding with a pool, save reduced.py, reduced.json, and repro.py, and return its record."""
+def reduce_finding(folder: Path, target: Target, pool, deadline: float | None = None) -> dict | None:
+    """Reduce one finding with a pool, save reduced.py, reduced.json, and repro.py, and return its record.
+
+    After the deadline the reduction sends no more checks and saves the smallest program that kept the target.
+    """
     start = time.time()
-    reducer = Reducer(pool, target)
     source = (folder / "program.py").read_text()
-    if not reducer.fails([source])[0]:
+
+    def progress() -> str:
+        lines = min((s.count("\n") for s in reducer.differences), default=source.count("\n"))
+        minutes = (time.time() - start) / 60
+        return f"reducing {folder.name}: {reducer.checks} checks in {minutes:.1f} min, {lines} lines left"
+
+    limited = ProgressPool(pool, deadline, progress)
+    reducer = Reducer(limited, target)
+    first = reducer.fails([source])[0]
+    if limited.stopped:
+        return None
+    if not first:
         earlier = read_json(folder / "reduced.json") or {}
         # A first check may fail on a busy machine; the next run tries once more before giving up.
         write_json(folder / "reduced.json", {"reproduced": False, "reason": NOT_REPEATED, "retry": not earlier})
@@ -169,13 +234,19 @@ def reduce_finding(folder: Path, target: Target, pool) -> dict | None:
         "lines": reduced.count("\n"),
         "difference": reducer.differences.get(reduced),
     }
+    if limited.stopped:
+        record["stopped_at_limit"] = True
     if target.kind.startswith(CRASH):
         record["frames"] = crash_frames(reduced, target)
     write_json(folder / "reduced.json", record)
     path = (record["difference"] or {}).get("path", "")
     random = bool(verdict_of(folder).get("random"))
     write_text(folder / "repro.py", render_repro(reduced, target.config, target.device, path, target.kind, random))
-    print(f"reduced {folder.name}: {record['lines']} lines, {reducer.checks} checks, {record['seconds']} s", flush=True)
+    ending = ", stopped at the time limit" if limited.stopped else ""
+    print(
+        f"reduced {folder.name}: {record['lines']} lines, {reducer.checks} checks, {record['seconds']} s{ending}",
+        flush=True,
+    )
     return {"folder": folder.name, **record}
 
 
@@ -213,6 +284,10 @@ def complete_reductions(run: Path, workers: int = 2) -> int:
             record["cause"] = result.get("cause")
         write_json(folder / "reduced.json", record)
     return len(pending)
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 def checks_in_children(items: list[dict], workers: int, python_path: str = "") -> list[dict]:

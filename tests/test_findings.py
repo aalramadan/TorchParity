@@ -196,3 +196,39 @@ def test_reduce_run_marks_findings_beyond_the_group_budget_and_all_reduces_them(
     assert json.loads((tmp_path / "findings" / "c" / "reduced.json").read_text())["reason"] == SAME_GROUP
     assert "left 1 findings of the same groups unreduced (c); --all reduces them" in capsys.readouterr().out
     assert [d["folder"] for d in reduce_run(tmp_path, workers=2, per_group=None)] == ["c"]
+
+
+class SteppingClock:
+    """A clock that moves one second each time it is read."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        self.now += 1.0
+        return self.now
+
+
+def test_reduce_run_prints_a_progress_line_during_a_reduction(tmp_path, monkeypatch, capsys):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    monkeypatch.setattr(findings, "PROGRESS_SECONDS", 0.0)
+    add_finding(tmp_path, "a", SIN)
+    reduce_run(tmp_path, workers=1)
+    assert any(
+        line.startswith("reducing a: ") and line.endswith(" lines left")
+        for line in capsys.readouterr().out.splitlines()
+    )
+
+
+def test_reduce_run_stops_at_its_time_limit_and_leaves_the_findings_it_did_not_start(tmp_path, monkeypatch, capsys):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    monkeypatch.setattr(findings, "time", SteppingClock())
+    first, second = add_finding(tmp_path, "a", SIN), add_finding(tmp_path, "b", SIN)
+    done = reduce_run(tmp_path, workers=1, per_group=None, minutes=0.1)
+    record = json.loads((first / "reduced.json").read_text())
+    assert [d["folder"] for d in done] == ["a"] and record["reproduced"] and record["stopped_at_limit"]
+    assert (first / "reduced.py").exists() and not (second / "reduced.json").exists()
+    out = capsys.readouterr().out
+    assert f"stopped at the limit of 0.1 minutes; torchparity reduce {tmp_path} reduces the 1 finding left" in out

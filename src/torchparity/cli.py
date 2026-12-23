@@ -174,6 +174,11 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     whole.add_argument("--build", action="append", default=[], help=BUILD_HELP)
+    whole.add_argument(
+        "--reduce-minutes",
+        type=positive_float,
+        help="minutes for shrinking the findings after the fuzz minutes; without it, every chosen finding is shrunk",
+    )
 
     check = sub.add_parser(
         "check",
@@ -523,7 +528,7 @@ def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     workers = min(args.workers, 4)
     campaign(*arguments)
     with lock_run(args.out, "run"):
-        reduce_run(args.out, workers)
+        reduce_run(args.out, workers, minutes=args.reduce_minutes)
         complete_reductions(args.out, workers)
         if builds:
             triage_groups(args.out, workers, builds, devices=devices)
