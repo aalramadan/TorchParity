@@ -48,6 +48,19 @@ def test_input_mutations_and_views_of_inputs_survive_the_jax_run():
     assert found[0]._base is compiled_x and torch.equal(found[1], expected[1])
 
 
+def test_an_output_that_views_another_output_shares_its_storage():
+    def fn(a):
+        v0 = torch.outer(a, a)
+        return v0.t().unbind(0)[0], v0, v0 + 1
+
+    a = torch.randn(4)
+    found = compiled(fn, a)
+
+    storages = [out.untyped_storage().data_ptr() for out in found]
+    assert storages[0] == storages[1] != storages[2]
+    assert all(got.stride() == want.stride() and torch.equal(got, want) for got, want in zip(found, fn(a), strict=True))
+
+
 def test_outputs_own_writable_memory():
     found = compiled(lambda x: x.exp(), torch.zeros(4))
     found.add_(1)

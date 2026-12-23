@@ -9,6 +9,8 @@ from jax.sharding import SingleDeviceSharding
 from torch._dynamo.backends.common import aot_autograd
 from torch._subclasses.fake_tensor import unset_fake_temporarily
 
+from torchparity.output_views import output_values, output_views, shared_view
+
 try:
     import torchax
     import torchax.interop
@@ -57,12 +59,15 @@ def _compile_graph(graph, example_inputs, platform: str | None = None, topology:
             except Exception as exc:
                 raise TpuCompileFailed(f"the TPU compile for {topology} failed: {type(exc).__name__}: {exc}") from exc
         compiled = jitted.lower(*_specs(example_inputs, device)).compile()
+    views = output_views(output_values(graph))
 
     def run(*args):
         arrays = [jax.device_put(mappings.t2j(a, use_dlpack=False), device) for a in args]
-        outputs, _ENV.prng_key = compiled(jax.device_put(_ENV.prng_key, device), *arrays)
+        results, _ENV.prng_key = compiled(jax.device_put(_ENV.prng_key, device), *arrays)
         # The NumPy view of a JAX array is read-only and shares its buffer.
-        return [None if out is None else mappings.j2t(out, use_dlpack=False).clone() for out in outputs]
+        outputs = [None if out is None else mappings.j2t(out, use_dlpack=False).clone() for out in results]
+        pairs = enumerate(zip(outputs, views, strict=True))
+        return [shared_view(outputs, i, view) if view else out for i, (out, view) in pairs]
 
     return make_boxed_func(run)
 
