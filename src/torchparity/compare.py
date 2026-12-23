@@ -429,9 +429,11 @@ def _error_and_allowance(
         + ULPS * eps * r.abs()
         + SCALE_ULPS * eps * scale
     )
-    # Where float64 lies far from the uncompiled run, a compiled value passes that is no farther from it.
+    # Where float64 lies far from the uncompiled run, which rounding amplified or another path of float64 gives,
+    # a compiled value passes that is no farther from it, or near the uncompiled value on a unit floor.
     far_error = torch.minimum(direct_error, error)
-    far_allowed = torch.where(error <= eager_error, torch.maximum(direct_allowed, far_error), direct_allowed)
+    floored = direct_allowed + ULPS * eps * FLOOR
+    far_allowed = torch.where(error <= eager_error, torch.maximum(floored, far_error), floored)
     return torch.where(far, far_error, error), torch.where(far, far_allowed, allowed)
 
 

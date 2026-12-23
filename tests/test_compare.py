@@ -365,6 +365,18 @@ def test_a_far_element_passes_when_compiled_is_no_farther_from_float64_than_unco
     assert compare_tensor("out", snap(eager), snap(farther), snap(reference)) is not None
 
 
+def test_a_far_element_near_the_uncompiled_value_passes_on_the_unit_floor():
+    # cos of a bfloat16 matmul times 50, where both runs land far from float64.
+    reference = torch.tensor([-0.275105317, 0.5, -0.25, 0.75], dtype=torch.float64)
+    eager = reference.bfloat16()
+    eager[0] = 0.8046875
+    near, gross = eager.clone(), eager.clone()
+    near[0] = 0.92578125
+    gross[0] = 2.0
+    assert compare_tensor("out", snap(eager), snap(near), snap(reference)) is None
+    assert compare_tensor("out", snap(eager), snap(gross), snap(reference)) is not None
+
+
 FIELDS = ("path", "kind", "severity", "detail", "dtype", "count", "total", "index")
 FIELDS += ("uncompiled", "compiled", "float64", "error", "allowed")
 
