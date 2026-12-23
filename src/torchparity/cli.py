@@ -47,18 +47,21 @@ EXIT_CODES = {
     "nondeterministic": 7,
     "not-compiled": 8,
     "environment": 9,
+    "generator-error": 10,
 }
 CHECK_EPILOG = """exit codes:
   0  ok: every configuration matches the uncompiled run
   1  mismatch: a configuration differs from the uncompiled run
   2  the command line is wrong
   3  error: torch.compile raised for a configuration
-  4  invalid: the uncompiled run raised, and every configuration agrees
+  4  invalid: the uncompiled run raised, so the inputs are invalid; --invalid-inputs flags a compiled run that returns
   5  crash: the check process died, for example by a segmentation fault
   6  timeout: the check ran out of time
   7  nondeterministic: two uncompiled runs differ
   8  not-compiled: Dynamo built no graph, so torch.compile ran the function unchanged
-  9  environment: a broken Inductor cache or a busy GPU failed the check twice"""
+  9  environment: the machine failed the check, by a broken Inductor cache, a busy GPU, a SIGKILL when memory
+     ran out, or a missing compiler, header, or package
+  10 generator-error: torchparity failed to load or prepare the program"""
 
 CAMPAIGN_EPILOG = """exit codes:
   0    the minutes or the programs ran out; the findings are saved in the run folder
@@ -588,6 +591,8 @@ def print_verdict(verdict: dict) -> None:
     if verdict["status"] in ("crash", "timeout"):
         cause = f"died with {verdict['eager_error']}" if verdict["status"] == "crash" else "ran out of time"
         print(f"  the check process {cause} during the {verdict.get('stage') or 'first'} run")
+    elif verdict["status"] == "environment":
+        print(f"  {verdict.get('eager_error') or 'the machine failed the check'}")
     elif verdict.get("eager_error"):
         print(f"  the uncompiled run raised {verdict['eager_error']}")
     if verdict.get("random"):

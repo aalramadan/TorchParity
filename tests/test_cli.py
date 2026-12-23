@@ -541,3 +541,17 @@ def test_check_out_refuses_a_folder_that_fuzz_writes_to_before_it_checks(tmp_pat
     finally:
         lock.close()
     assert not (out / "findings").exists()
+
+
+def test_each_status_of_check_has_its_own_exit_code_and_a_line_in_the_help():
+    assert len(set(cli.EXIT_CODES.values())) == len(cli.EXIT_CODES)
+    for status, code in cli.EXIT_CODES.items():
+        assert f"\n  {code:<3}{status}: " in cli.CHECK_EPILOG
+    assert "SIGKILL" in cli.CHECK_EPILOG and "--invalid-inputs" in cli.CHECK_EPILOG
+
+
+def test_check_prints_a_failure_of_the_machine_on_its_own_line(capsys):
+    error = "the environment failed, not the program: the machine killed the check process twice with signal 9"
+    cli.print_verdict({"status": "environment", "device": "cpu", "seconds": 1.0, "findings": [], "eager_error": error})
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == f"  {error}" and "raised" not in lines[1]
