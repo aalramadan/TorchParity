@@ -14,6 +14,12 @@ STAGES = (
     ("onnxruntime", "ONNX Runtime"),
 )
 NAMED_SECTIONS = ("out", "args", "grads", "probe")
+PYTHON_NUMBERS = ("int", "float", "bool")
+# The dtypes that reduce.leaf_type names for a tensor, apart from bool, which a Python bool shares.
+TENSOR_DTYPES = frozenset(
+    {"float16", "bfloat16", "float32", "float64", "int8", "int16", "int32", "int64", "uint8"}
+    | {"uint16", "uint32", "uint64", "complex64", "complex128"}
+)
 PATH_TOKEN = re.compile(r"\[(-?\d+|'[^']*'|\"[^\"]*\")\]|\.(\w+)")
 
 
@@ -237,5 +243,10 @@ def cause_key(verdict: dict, target: Target, record: dict, source: str) -> tuple
         return (first_stage(verdict, target), "error", text)
     path = (record.get("difference") or {}).get("path", "")
     section = target.section if target.section in NAMED_SECTIONS else ""
-    call = differing_call(source, path) if path else ""
+    number, _, dtype = target.leaf.partition("/")
+    if target.kind == "type" and number in PYTHON_NUMBERS and dtype in TENSOR_DTYPES:
+        # A compiler that returns every number as a tensor does so whatever operation made the number.
+        call = f"Python {number} became a {dtype} tensor"
+    else:
+        call = differing_call(source, path) if path else ""
     return (first_stage(verdict, target), f"{target.kind} {section}".strip(), call)

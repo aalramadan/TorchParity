@@ -72,7 +72,7 @@ class Mismatch:
 def _number(value) -> int | float | None:
     """Return a value as a JSON number, or None for a missing, infinite, or NaN value."""
     if value is None or isinstance(value, int):
-        return value
+        return int(value) if isinstance(value, bool) else value
     return value if math.isfinite(value) else None
 
 
@@ -139,7 +139,9 @@ def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None, values: bool = True) -> Misma
     if e.kind != c.kind:
         if _zero_grad_for_none(e, c):
             return None
-        return Mismatch(e.path, "type", "gross", f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}")
+        return _number_and_tensor(e, c) or Mismatch(
+            e.path, "type", "gross", f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}"
+        )
     if e.kind == "tensor":
         ref = r.value if r is not None and r.kind == "tensor" else None
         found = compare_tensor(e.path, e.value, c.value, ref, values)
@@ -201,6 +203,42 @@ def _number_element(
     fields = _element(e, c, r, (part,), int(bad.sum()))
     fields["index"] = [part] if parts is not None else []
     return fields
+
+
+def _number_and_tensor(e: Leaf, c: Leaf) -> Mismatch | None:
+    """Return a value difference where a one-element tensor stands for a Python number of another value.
+
+    A tensor that holds the same value is left to the type difference.
+    """
+    number, tensor = (e, c) if c.kind == "tensor" else (c, e)
+    if tensor.kind != "tensor" or number.kind not in ("exact", "float") or type(number.value) not in (bool, int, float):
+        return None
+    t = tensor.value.tensor
+    if t.numel() != 1 or t.is_complex():
+        return None
+    held = _item(t)
+    error, allowed = _number_gap(number.value, held, t.dtype)
+    if error <= allowed:
+        return None
+    detail = f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}"
+    detail += f" holding {held!r}" if tensor is c else f"; uncompiled holds {held!r}"
+    values = (number.value, held) if number is e else (held, number.value)
+    fields = {"count": 1, "total": 1, "index": [], "uncompiled": values[0], "compiled": values[1]}
+    dtype = str(t.dtype).removeprefix("torch.")
+    return Mismatch(e.path, "value", "gross", detail, dtype, error=error, allowed=allowed, **fields)
+
+
+def _number_gap(value: bool | int | float, held: int | float, dtype: torch.dtype) -> tuple[float, float]:
+    """Return the gap between a Python number and the value of a tensor, and the gap that rounding allows."""
+    if not (isinstance(value, float) or isinstance(held, float)):
+        return float(abs(value - held)), 0.0
+    a, b = float(value), float(held)
+    if a == b or (math.isnan(a) and math.isnan(b)):
+        return 0.0, 0.0
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return math.inf, 0.0
+    eps = torch.finfo(dtype if dtype.is_floating_point else torch.float64).eps
+    return abs(a - b), ULPS * eps * max(abs(a), abs(b))
 
 
 def _number_tensor(value: float | complex) -> torch.Tensor:

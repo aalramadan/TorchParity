@@ -440,6 +440,19 @@ def test_float64_values_on_the_float32_grid_are_judged_at_the_tolerance_of_float
     assert [m.path for m in off_grid + wrong] == ["a", "a"]
 
 
+def test_a_python_number_that_becomes_a_tensor_of_another_value_is_a_value_difference():
+    cut = compare_runs([Leaf("a", "exact", 4294967298)], [Leaf("a", "tensor", snap(torch.tensor([2])))], None)
+    assert [(m.kind, m.severity, m.compiled) for m in cut] == [("value", "gross", 2)]
+    assert "holding 2" in cut[0].detail
+    pairs = [(2, torch.tensor(2)), (0.1, torch.tensor(0.1)), (4, torch.tensor(4.0)), (True, torch.tensor(True))]
+    for number, tensor in pairs:
+        kind = "float" if isinstance(number, float) else "exact"
+        found = compare_runs([Leaf("a", kind, number)], [Leaf("a", "tensor", snap(tensor))], None)
+        assert [m.kind for m in found] == ["type"], number
+    back = compare_runs([Leaf("a", "tensor", snap(torch.tensor(3.0)))], [Leaf("a", "float", 2.5)], None)
+    assert [m.kind for m in back] == ["value"]
+
+
 def test_a_data_dependent_length_passes_when_each_value_has_a_match_within_rounding():
     def bf16(*values):
         return snap(torch.tensor(values, dtype=torch.bfloat16))

@@ -127,3 +127,13 @@ def test_crash_causes_name_the_program_without_its_module_number_or_the_float64_
         keys.append(cause_key({}, target, {"frames": [*frames, "check_program.py:run_program"]}, ""))
     assert keys[0] == keys[1]
     assert keys[0][2] == "__init__.py:string_at < program.py:fn < check_program.py:run_program"
+
+
+def test_python_numbers_that_become_tensors_group_without_the_call_that_made_them():
+    target = Target("openvino", "cpu", "type", True, "out", "int/int64")
+    sources = ["def fn(x):\n    return (x, 2 * 3)\n", "def fn(x):\n    return (x, len(x) - 1)\n"]
+    record = {"difference": {"path": "[0]['out'][1]"}}
+    keys = {cause_key({}, target, record, source) for source in sources}
+    assert keys == {("OpenVINO", "type out", "Python int became a int64 tensor")}
+    other = Target("openvino", "cpu", "type", True, "out", "int/float")
+    assert cause_key({}, other, record, sources[0])[2] == "Mult"
