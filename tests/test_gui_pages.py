@@ -1,8 +1,13 @@
+import functools
+import http.server
 import json
 import shutil
+import threading
 
 import pytest
 from test_gui_server import IREE, NIGHTLY, VALUE_FINDING, served
+
+from torchparity.gui.static_export import export_pages
 
 playwright = pytest.importorskip("playwright.sync_api")
 expect = playwright.expect
@@ -151,6 +156,42 @@ def test_an_unknown_finding_shows_the_reason_in_the_banner(browser, url):
     tab.goto(url + "#/finding/iree-cpu/findings/tensor-cpu-1")
     expect(tab.locator("#banner")).to_contain_text("no finding folder")
     context.close()
+
+
+class QuietFiles(http.server.SimpleHTTPRequestHandler):
+    """A plain static file server, as GitHub Pages is one, that keeps the test output clean."""
+
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def exported_url(runs, tmp_path_factory):
+    """Return the address of the exported pages behind a plain static file server."""
+    out = tmp_path_factory.mktemp("site") / "pages"
+    export_pages(runs, out)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietFiles, directory=str(out)))
+    thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/index.html"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("route", "text"),
+    [
+        ("#/runs", "4 findings, 1 error, 1 crash"),
+        ("#/groups/python-nightly", "max-int-float"),
+        (f"#/finding/iree-cpu/{VALUE_FINDING}", "-31.9778339"),
+        ("#/report/iree-cpu/findings/tensor-cpu-300005", "Copy the draft"),
+        ("#/builds", "nightly 2.17.0.dev20261223+cu132"),
+    ],
+)
+def test_exported_pages_work_without_the_server_of_torchparity(page, exported_url, route, text):
+    page.base = exported_url
+    open_page(page, route)
+    expect(page.locator("#page")).to_contain_text(text)
 
 
 def test_the_page_loads_nothing_from_another_host(browser, url):
