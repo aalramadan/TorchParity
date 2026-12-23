@@ -1040,7 +1040,8 @@ class PythonProgramBuilder:
         """Return the return statement of fn: x and up to five values of the body."""
         names = [n for n, v in self.env.items() if n.startswith("n") and _returnable(v)]
         chosen = names[-3:] + self.rng.sample(names[:-3], min(len(names[:-3]), 2))
-        return f"return x, ({', '.join(chosen)}{',' if len(chosen) == 1 else ''})"
+        # Dynamo compiles nothing without a tensor operation, therefore the function returns x + 1.
+        return f"return x + 1, ({', '.join(chosen)}{',' if len(chosen) == 1 else ''})"
 
     def state_changes(self) -> list[str]:
         """Pick the changes of Python state that the scenario applies between calls."""
