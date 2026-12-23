@@ -1,5 +1,10 @@
 import json
+import os
+import signal
+import threading
+import time
 
+import pytest
 from test_reduce import SEGFAULTS, CrashingPool, InlinePool, use_backend
 
 from torchparity import findings
@@ -41,8 +46,21 @@ def add_finding(run, name: str, source: str, config: str = "sin_wrong"):
     return folder
 
 
+class SerialInlinePool(InlinePool):
+    """Runs the checks of parallel reductions one at a time, as the separate worker processes of a run would.
+
+    Checks in one process share the seed of torch and the caches of Dynamo.
+    """
+
+    lock = threading.Lock()
+
+    def run(self, jobs, on_result):
+        with self.lock:
+            super().run(jobs, on_result)
+
+
 def inline_pool(monkeypatch) -> None:
-    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: InlinePool())
+    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: SerialInlinePool())
 
 
 def test_cluster_key_separates_differences_in_different_sections():
@@ -88,7 +106,9 @@ def test_reduce_run_writes_a_standalone_script_beside_each_reduced_program(tmp_p
     folder = add_finding(tmp_path, "a", SIN)
     reduce_run(tmp_path, workers=1)
     capsys.readouterr()
-    exec(compile((folder / "repro.py").read_text(), "repro.py", "exec"), {"__name__": "__main__"})
+    with pytest.raises(SystemExit) as exit_info:
+        exec(compile((folder / "repro.py").read_text(), "repro.py", "exec"), {"__name__": "__main__"})
+    assert exit_info.value.code == 1
     printed = capsys.readouterr().out
     assert "uncompiled result[0]:" in printed and "largest difference: 1.0" in printed
 
@@ -180,5 +200,78 @@ def test_reduce_run_marks_findings_beyond_the_group_budget_and_all_reduces_them(
         add_finding(tmp_path, name, SIN)
     assert len(reduce_run(tmp_path, workers=2)) == 2
     assert json.loads((tmp_path / "findings" / "c" / "reduced.json").read_text())["reason"] == SAME_GROUP
-    assert "left 1 findings of the same groups unreduced (c); --all reduces them" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "reducing 2 findings with 2 workers" in out
+    assert "left 1 finding of the same groups unreduced (c); --all reduces them" in out
     assert [d["folder"] for d in reduce_run(tmp_path, workers=2, per_group=None)] == ["c"]
+
+
+class SteppingClock:
+    """A clock that moves one second each time it is read."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        self.now += 1.0
+        return self.now
+
+
+def test_reduce_run_prints_a_progress_line_during_a_reduction(tmp_path, monkeypatch, capsys):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    monkeypatch.setattr(findings, "PROGRESS_SECONDS", 0.0)
+    add_finding(tmp_path, "a", SIN)
+    reduce_run(tmp_path, workers=1)
+    assert any(
+        line.startswith("reducing a: ") and line.endswith(" lines left")
+        for line in capsys.readouterr().out.splitlines()
+    )
+
+
+def test_reduce_run_stops_at_its_time_limit_and_leaves_the_findings_it_did_not_start(tmp_path, monkeypatch, capsys):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    monkeypatch.setattr(findings, "time", SteppingClock())
+    first, second = add_finding(tmp_path, "a", SIN), add_finding(tmp_path, "b", SIN)
+    done = reduce_run(tmp_path, workers=1, per_group=None, minutes=0.1)
+    record = json.loads((first / "reduced.json").read_text())
+    assert [d["folder"] for d in done] == ["a"] and record["reproduced"] and record["stopped_at_limit"]
+    assert (first / "reduced.py").exists() and not (second / "reduced.json").exists()
+    out = capsys.readouterr().out
+    assert f"stopped at the limit of 0.1 minutes; torchparity reduce {tmp_path} reduces the 1 finding left" in out
+
+
+def test_reduce_run_counts_one_finding_and_one_worker_in_the_singular(tmp_path, monkeypatch, capsys):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    add_finding(tmp_path, "a", SIN)
+    reduce_run(tmp_path, workers=1)
+    assert "reducing 1 finding with 1 worker, " in capsys.readouterr().out
+
+
+def test_ctrl_c_during_reduce_stops_the_reduction_in_progress_and_saves_nothing_for_it(tmp_path, monkeypatch, capsys):
+    sent = []
+
+    class InterruptingPool(SerialInlinePool):
+        def run(self, jobs, on_result):
+            def counted():
+                for job in jobs:
+                    sent.append(job["id"])
+                    if len(sent) == 1:
+                        os.kill(os.getpid(), signal.SIGINT)
+                        time.sleep(0.5)
+                    yield job
+
+            super().run(counted(), on_result)
+
+    use_backend(monkeypatch, "sin_wrong")
+    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: InterruptingPool())
+    folder = add_finding(tmp_path, "a", SIN)
+    with pytest.raises(KeyboardInterrupt):
+        reduce_run(tmp_path, workers=1)
+    for thread in threading.enumerate():
+        if thread is not threading.main_thread():
+            thread.join(120)
+    assert len(sent) <= 2 and not (folder / "reduced.json").exists()
+    assert "stopping the reductions in progress" in capsys.readouterr().out

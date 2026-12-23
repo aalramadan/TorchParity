@@ -10,6 +10,7 @@ from torchparity.compile_configs import resolve_configs
 from torchparity.generators import generate
 from torchparity.generators.tensor_modules import ModuleParts, module_statement
 from torchparity.generators.tensor_programs import BINARY, REDUCE, UNARY, TensorProgramBuilder
+from torchparity.preflight import UNAVAILABLE_VARIABLE
 from torchparity.program_loader import Program
 
 
@@ -320,3 +321,17 @@ def test_module_statements_are_checked_over_the_extra_call_of_the_scenario():
     builder.input_names, builder.input_counter = ["a0"], 1
     assert builder.execute(["v0 = m.emb1(a0)"]) is not None
     assert builder.execute(["v0 = m.emb1(a0)", "a0.add_(3)"]) is None
+
+
+def test_configs_leave_out_only_the_configurations_that_the_preflight_of_the_run_named(monkeypatch):
+    optional = ("inductor-cpp-wrapper", "inductor-max-autotune")
+
+    def picks(seed):
+        builder = TensorProgramBuilder(seed, "cuda")
+        builder.random_ops, builder.calls, builder.parts, builder.grad = False, 1, None, True
+        return builder.configs()
+
+    before = [picks(seed) for seed in range(300)]
+    assert all(any(name in c for c in before) for name in optional)
+    monkeypatch.setenv(UNAVAILABLE_VARIABLE, ",".join(f"cuda:{name}" for name in optional))
+    assert [picks(seed) for seed in range(300)] == [[n for n in c if n not in optional] for c in before]

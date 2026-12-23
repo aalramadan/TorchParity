@@ -1,24 +1,42 @@
 import argparse
 import ast
+import hashlib
 import json
+import os
 import sys
 import tempfile
 import time
 from collections import Counter
 from pathlib import Path
 
-import torch
-
+from torchparity import __version__
 from torchparity.child_check import resolve_builds
 from torchparity.compile_configs import CONFIGS, resolve_configs
 from torchparity.finding_report import SCRIPT, write_report
 from torchparity.findings import PER_GROUP, complete_reductions, group_findings, reduce_run, triage_groups
 from torchparity.found_bugs import FOUND_BUGS, PRESENT, probe_states
-from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices, save_result
-from torchparity.generators import generate
+from torchparity.fuzz import FAMILY_DEVICES, campaign, counted, family_devices, save_result
+from torchparity.generators import FAMILIES, generate
 from torchparity.gui.gui_command import add_gui_parser, run_gui
-from torchparity.run_folder import RunBusy, build_note, latest_records, lock_run, read_results
-from torchparity.validation import print_validation, validate
+from torchparity.preflight import (
+    DEVICES,
+    PreflightFailed,
+    failed_pairs,
+    problem_line,
+    requested_devices,
+    required_pairs,
+)
+from torchparity.run_folder import (
+    RUN_RECORD,
+    RunBusy,
+    build_note,
+    latest_records,
+    lock_run,
+    open_results,
+    read_json,
+    read_results,
+)
+from torchparity.validation import fixed_issue_programs, print_validation, validate
 from torchparity.worker_pool import WorkerPool
 
 EXIT_CODES = {
@@ -31,59 +49,158 @@ EXIT_CODES = {
     "nondeterministic": 7,
     "not-compiled": 8,
     "environment": 9,
+    "generator-error": 10,
 }
 CHECK_EPILOG = """exit codes:
   0  ok: every configuration matches the uncompiled run
   1  mismatch: a configuration differs from the uncompiled run
   2  the command line is wrong
   3  error: torch.compile raised for a configuration
-  4  invalid: the uncompiled run raised, and every configuration agrees
+  4  invalid: the uncompiled run raised, so the inputs are invalid; --invalid-inputs flags a compiled run that returns
   5  crash: the check process died, for example by a segmentation fault
   6  timeout: the check ran out of time
   7  nondeterministic: two uncompiled runs differ
   8  not-compiled: Dynamo built no graph, so torch.compile ran the function unchanged
-  9  environment: a broken Inductor cache or a busy GPU failed the check twice"""
+  9  environment: the machine failed the check, by a broken Inductor cache, a busy GPU, a SIGKILL when memory
+     ran out, or a missing compiler, header, or package
+  10 generator-error: torchparity failed to load or prepare the program"""
+
+CAMPAIGN_EPILOG = """exit codes:
+  0    the minutes or the programs ran out; the findings are saved in the run folder
+  1    another command writes to the run folder
+  2    the command line is wrong
+  9    this machine cannot compile for a configuration that the run needs, such as without Python.h
+  130  Ctrl+C stopped the command; the same command continues the run"""
+REDUCE_EPILOG = """exit codes:
+  0    the findings are reduced
+  1    another command writes to the run folder
+  2    the command line is wrong
+  130  Ctrl+C stopped the command; the same command continues"""
+VALIDATE_EPILOG = """exit codes:
+  0  torchparity flags no program of a fixed issue
+  1  torchparity flags a program of a fixed issue
+  2  the command line is wrong"""
+BUGS_EPILOG = """exit codes:
+  0  the running PyTorch shows none of the bugs found before
+  1  the running PyTorch still shows a bug found before
+  2  the command line is wrong"""
 
 RUN_COMMANDS = ("summary", "reduce", "groups", "triage")
+RUN_HELP = "a run folder with results.jsonl, as fuzz and run write it"
 BUILD_HELP = "NAME=PATHS: another PyTorch build, by the folders to put first on PYTHONPATH"
 SUMMARY_KINDS = (("mismatch", "mismatches"), ("error", "errors"), ("crash", "crashes"), ("timeout", "timeouts"))
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run the torchparity command line."""
-    parser = argparse.ArgumentParser(
-        prog="torchparity", description="Find the PyTorch programs whose results change under torch.compile."
-    )
-    sub = parser.add_subparsers(dest="command", required=True)
+def positive_int(text: str) -> int:
+    """Return a whole number above 0 from a command line value."""
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"{text} is not a whole number above 0")
+    return value
 
-    fuzz = sub.add_parser("fuzz", help="generate and check programs for a number of minutes")
-    fuzz.add_argument("--family", choices=("tensor", "python"), default="tensor")
-    fuzz.add_argument("--out", type=Path, required=True)
-    fuzz.add_argument("--minutes", type=float, default=10.0)
-    fuzz.add_argument("--workers", type=int, default=4)
-    fuzz.add_argument("--devices", default="cpu,cuda")
-    fuzz.add_argument("--seed", type=int, default=0, help="first seed")
-    fuzz.add_argument("--cuda-share", type=float, default=0.6)
-    fuzz.add_argument("--max-programs", type=int)
-    fuzz.add_argument(
+
+def natural_int(text: str) -> int:
+    """Return a whole number of 0 or more from a command line value."""
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"{text} is not a whole number of 0 or more")
+    return value
+
+
+def positive_float(text: str) -> float:
+    """Return a finite number above 0 from a command line value."""
+    value = float(text)
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError(f"{text} is not a number above 0")
+    return value
+
+
+def share(text: str) -> float:
+    """Return a share from 0 to 1 from a command line value."""
+    value = float(text)
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError(f"{text} is not a share from 0 to 1")
+    return value
+
+
+def out_folder(text: str) -> Path:
+    """Return the path of a run folder that is a folder or does not exist yet."""
+    path = Path(text)
+    if path.exists() and not path.is_dir():
+        raise argparse.ArgumentTypeError(f"{text} is not a folder")
+    return path
+
+
+def campaign_options() -> argparse.ArgumentParser:
+    """Return the parent parser of the options that fuzz and run share."""
+    options = argparse.ArgumentParser(add_help=False)
+    options.add_argument(
+        "--family", choices=FAMILIES, default="tensor", help="the family of programs to generate (default: %(default)s)"
+    )
+    options.add_argument("--out", type=out_folder, required=True, help="the run folder, which a later run continues")
+    options.add_argument(
+        "--minutes", type=positive_float, default=10.0, help="minutes of generating and checking (default: %(default)s)"
+    )
+    options.add_argument(
+        "--workers",
+        type=positive_int,
+        default=4,
+        help="check processes at once; run reduces and triages with up to 4 (default: %(default)s)",
+    )
+    options.add_argument(
+        "--devices", default="cpu,cuda", help=f"comma-separated, from: {', '.join(DEVICES)} (default: %(default)s)"
+    )
+    options.add_argument(
+        "--seed", type=natural_int, default=0, help="first seed of a new run folder (default: %(default)s)"
+    )
+    options.add_argument(
+        "--cuda-share", type=share, default=0.6, help="share of the seeds that run on the GPU (default: %(default)s)"
+    )
+    options.add_argument("--max-programs", type=positive_int, help="stop after this many programs")
+    options.add_argument(
         "--configs",
         default="",
         help="compile every program under these comma-separated configurations, such as openvino,"
         " in place of the ones that each program picks",
     )
-    fuzz.add_argument(
+    options.add_argument(
         "--all-templates",
         action="store_true",
         help="also generate the constructs of bugs found before that the running PyTorch still has",
     )
+    return options
 
-    whole = sub.add_parser("run", help="fuzz for a number of minutes, then reduce, group, and triage the findings")
-    whole.add_argument("--family", choices=("tensor", "python"), default="tensor")
-    whole.add_argument("--out", type=Path, required=True)
-    whole.add_argument("--minutes", type=float, default=10.0)
-    whole.add_argument("--workers", type=int, default=4)
-    whole.add_argument("--devices", default="cpu,cuda")
+
+def build_parser() -> argparse.ArgumentParser:
+    """Return the parser of the torchparity command line, one subparser per command."""
+    parser = argparse.ArgumentParser(
+        prog="torchparity", description="Find the PyTorch programs whose results change under torch.compile."
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+    shared = campaign_options()
+
+    sub.add_parser(
+        "fuzz",
+        parents=[shared],
+        help="generate and check programs for a number of minutes",
+        epilog=CAMPAIGN_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+    whole = sub.add_parser(
+        "run",
+        parents=[shared],
+        help="fuzz for a number of minutes, then reduce, group, and triage the findings",
+        epilog=CAMPAIGN_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     whole.add_argument("--build", action="append", default=[], help=BUILD_HELP)
+    whole.add_argument(
+        "--reduce-minutes",
+        type=positive_float,
+        help="minutes for shrinking the findings after the fuzz minutes; without it, every chosen finding is shrunk",
+    )
 
     check = sub.add_parser(
         "check",
@@ -92,59 +209,116 @@ def main(argv: list[str] | None = None) -> int:
         epilog=CHECK_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    check.add_argument("program", type=Path)
-    check.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
-    check.add_argument("--configs", default="aot_eager,inductor", help=f"comma-separated, from: {', '.join(CONFIGS)}")
+    check.add_argument("program", type=Path, help="a program file that defines fn and inputs(T)")
+    check.add_argument(
+        "--device", default="cpu", choices=tuple(DEVICES), help="the device of the check (default: %(default)s)"
+    )
+    check.add_argument(
+        "--configs",
+        default="aot_eager,inductor",
+        help=f"comma-separated, from: {', '.join(CONFIGS)} (default: %(default)s)",
+    )
     check.add_argument(
         "--invalid-inputs",
         action="store_true",
         help="also flag a compiled run that returns where the uncompiled run raises",
     )
     check.add_argument("--json", action="store_true", help="print the verdict as JSON")
-    check.add_argument("--timeout", type=float, default=600.0, help="seconds before the check counts as a timeout")
-    check.add_argument("--out", type=Path, help="save a finding in this folder, which reduce then shrinks")
+    check.add_argument(
+        "--timeout",
+        type=positive_float,
+        default=600.0,
+        help="seconds before the check counts as a timeout (default: %(default)s)",
+    )
+    check.add_argument("--out", type=out_folder, help="save a finding in this folder, which reduce then shrinks")
 
-    program = sub.add_parser("program", help="print the program that a seed generates, as fuzz checks it")
-    program.add_argument("--family", choices=("tensor", "python"), required=True, help="the family of programs")
-    program.add_argument("--seed", type=int, required=True, help="the seed, as in results.jsonl")
+    program = sub.add_parser(
+        "program",
+        help="print the program that a seed generates, as fuzz checks it",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    program.add_argument("--family", choices=FAMILIES, required=True, help="the family of programs")
+    program.add_argument("--seed", type=natural_int, required=True, help="the seed, as in results.jsonl")
     program.add_argument(
-        "--device", choices=("cpu", "cuda"), default="cpu", help="the device that the seed ran on (default cpu)"
+        "--device", choices=tuple(DEVICES), default="cpu", help="the device that the seed ran on (default: %(default)s)"
     )
 
-    summary = sub.add_parser("summary", help="count the outcomes of a fuzzing run")
-    summary.add_argument("run", type=Path)
+    summary = sub.add_parser(
+        "summary", help="count the outcomes of a fuzzing run", formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    summary.add_argument("run", type=Path, help=RUN_HELP)
 
-    reduce = sub.add_parser("reduce", help="shrink every finding of a run to a short program")
-    reduce.add_argument("run", type=Path)
-    reduce.add_argument("--workers", type=int, default=4)
-    reduce.add_argument("--limit", type=int, help="reduce at most this many findings that have no reduction yet")
+    reduce = sub.add_parser(
+        "reduce",
+        help="shrink every finding of a run to a short program",
+        epilog=REDUCE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    reduce.add_argument("run", type=Path, help=RUN_HELP)
+    reduce.add_argument(
+        "--workers", type=positive_int, default=4, help="findings reduced at once, at most 4 (default: %(default)s)"
+    )
+    reduce.add_argument(
+        "--limit", type=positive_int, help="reduce at most this many findings that have no reduction yet"
+    )
     reduce.add_argument(
         "--all", action="store_true", help="reduce every finding, not only two of each group of the same difference"
     )
 
     group = sub.add_parser(
-        "groups", help="list the reduced findings of a run by configuration, kind, section, and calls"
+        "groups",
+        help="list the reduced findings of a run by configuration, kind, section, and calls",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    group.add_argument("run", type=Path)
+    group.add_argument("run", type=Path, help=RUN_HELP)
 
-    val = sub.add_parser("validate", help="check the programs of fixed PyTorch issues under the installed PyTorch")
-    val.add_argument("--issue", type=int, action="append", help="only this issue number")
+    val = sub.add_parser(
+        "validate",
+        help="check the programs of fixed PyTorch issues under the installed PyTorch",
+        epilog=VALIDATE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    val.add_argument("--issue", type=int, action="append", help="only this issue number; may be given more than once")
     val.add_argument("--json", type=Path, help="also write the result to this file")
+    val.add_argument("--verbose", action="store_true", help="also print what the checks of each issue wrote to stderr")
 
-    bugs = sub.add_parser("bugs", help="list the bugs found before and whether each PyTorch build still has them")
+    bugs = sub.add_parser(
+        "bugs",
+        help="list the bugs found before and whether each PyTorch build still has them",
+        epilog=BUGS_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     bugs.add_argument("--build", action="append", default=[], help=BUILD_HELP)
-    bugs.add_argument("--workers", type=int, default=2)
+    bugs.add_argument("--workers", type=positive_int, default=2, help="probe processes at once (default: %(default)s)")
 
-    rep = sub.add_parser("report", help="write a Markdown draft and a standalone script for a finding or its group")
+    rep = sub.add_parser(
+        "report",
+        help="write a Markdown draft and a standalone script for a finding or its group",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     rep.add_argument("finding", type=Path, help="a finding folder, such as RUN/findings/python-cpu-7")
     rep.add_argument("--build", action="append", default=[], help=BUILD_HELP)
-    tri = sub.add_parser("triage", help="repeat, localize, and rerun the first finding of each group")
-    tri.add_argument("run", type=Path)
-    tri.add_argument("--workers", type=int, default=4)
+
+    tri = sub.add_parser(
+        "triage",
+        help="repeat, localize, and rerun the first finding of each group",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    tri.add_argument("run", type=Path, help=RUN_HELP)
+    tri.add_argument(
+        "--workers", type=positive_int, default=4, help="check processes at once, at most 4 (default: %(default)s)"
+    )
     tri.add_argument("--build", action="append", default=[], help=BUILD_HELP)
     tri.add_argument("--devices", help="the devices to rerun a finding on, such as cpu or cpu,cuda; default: both")
     add_gui_parser(sub)
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the torchparity command line."""
+    # Inductor would start a compile process per CPU in each worker, probe, and preflight child of a command.
+    os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "gui":
         return run_gui(parser, args)
@@ -159,6 +333,9 @@ def main(argv: list[str] | None = None) -> int:
     except RunBusy as exc:
         print(exc, file=sys.stderr)
         return 1
+    except PreflightFailed as exc:
+        print(f"this machine cannot run the checks:\n{exc}", file=sys.stderr)
+        return EXIT_CODES["environment"]
     except KeyboardInterrupt:
         print("interrupted; the results finished so far are saved; run the same command to continue", flush=True)
         return 130
@@ -169,35 +346,7 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
     if args.command == "run":
         return run_all(parser, args)
     if args.command == "fuzz":
-        requested = tuple(d for d in args.devices.split(",") if d)
-        unknown = [d for d in requested if d not in ("cpu", "cuda")]
-        if unknown:
-            parser.error(f"unknown devices: {', '.join(unknown)}; known: cpu, cuda")
-        available = tuple(d for d in requested if d != "cuda" or torch.cuda.is_available())
-        if not available:
-            parser.error("none of the requested devices is available")
-        devices = family_devices(args.family, available)
-        if not devices:
-            parser.error(f"the {args.family} family runs only on {', '.join(FAMILY_DEVICES[args.family])}")
-        configs = tuple(c for c in args.configs.split(",") if c)
-        unknown = [c for c in configs if c not in CONFIGS]
-        if unknown:
-            parser.error(f"unknown configurations: {', '.join(unknown)}; known: {', '.join(CONFIGS)}")
-        usable = [c for c in configs if any(resolve_configs([c], d) for d in devices)]
-        if configs and not usable:
-            parser.error(f"none of the configurations {', '.join(configs)} runs on {', '.join(devices)}")
-        campaign(
-            args.family,
-            args.out,
-            args.workers,
-            args.minutes,
-            devices,
-            args.seed,
-            args.cuda_share,
-            args.max_programs,
-            args.all_templates,
-            configs,
-        )
+        campaign(*campaign_arguments(parser, args))
         return 0
     if args.command == "check":
         problem = program_problem(args.program)
@@ -212,17 +361,17 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             parser.error(str(exc))
         if not configs:
             parser.error(f"none of the configurations {', '.join(names)} runs on {args.device}")
-        if args.device == "cuda" and not torch.cuda.is_available():
-            parser.error("--device cuda needs a GPU that PyTorch can use")
-        result = check_file(args.program, args.device, [c.name for c in configs], args.invalid_inputs, args.timeout)
-        verdict = result["verdict"]
-        if args.json:
-            print(json.dumps(verdict, indent=2))
-        else:
-            print_verdict(verdict)
-        if args.out is not None:
-            save_check(args.out, result)
-        return EXIT_CODES.get(verdict["status"], 3)
+        if not DEVICES[args.device]():
+            parser.error(f"--device {args.device} is not available to PyTorch on this machine")
+        try:
+            lock = lock_run(args.out, "check") if args.out is not None else None
+        except RunBusy as exc:
+            parser.error(str(exc))
+        try:
+            return check_command(args, [c.name for c in configs])
+        finally:
+            if lock is not None:
+                lock.close()
     if args.command == "program":
         if not family_devices(args.family, (args.device,)):
             parser.error(f"the {args.family} family runs only on {', '.join(FAMILY_DEVICES[args.family])}")
@@ -251,9 +400,15 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             parser.error(str(exc))
         return print_found_bugs(builds, args.workers)
     if args.command == "validate":
+        known = {facts["issue"] for _, facts in fixed_issue_programs()}
+        unknown = sorted(set(args.issue or ()) - known)
+        if unknown:
+            parser.error(
+                f"no program for issue {', '.join(map(str, unknown))}; known: {', '.join(map(str, sorted(known)))}"
+            )
         result = validate(issues=set(args.issue) if args.issue else None)
-        print_validation(result, args.json)
-        return 0
+        print_validation(result, args.json, verbose=args.verbose)
+        return 1 if any(row["flagged"] for row in result["rows"]) else 0
     if args.command == "report":
         return write_finding_report(parser, args)
     if args.command == "triage":
@@ -261,12 +416,53 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             builds = {name: build["paths"] for name, build in resolve_builds(args.build).items()}
         except ValueError as exc:
             parser.error(str(exc))
-        devices = tuple(args.devices.split(",")) if args.devices else None
+        devices = checked_devices(parser, args.devices) if args.devices else None
         with lock_run(args.run, "triage"):
             triage_groups(args.run, min(args.workers, 4), builds, devices=devices)
         print(f"saved triage.json in the first folder of each group and {args.run / 'groups.json'}")
         return 0
     return 2
+
+
+def campaign_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple:
+    """Return the arguments of campaign from the options that fuzz and run share, or end with a usage error."""
+    devices = checked_devices(parser, args.devices, args.family)
+    family = (read_json(args.out / RUN_RECORD) or {}).get("family", args.family)
+    if family != args.family:
+        parser.error(f"{args.out} holds a run of the {family} family; pick another --out, or --family {family}")
+    configs = tuple(c for c in args.configs.split(",") if c)
+    unknown = [c for c in configs if c not in CONFIGS]
+    if unknown:
+        parser.error(f"unknown configurations: {', '.join(unknown)}; known: {', '.join(CONFIGS)}")
+    usable = [c for c in configs if any(resolve_configs([c], d) for d in devices)]
+    if configs and not usable:
+        parser.error(f"none of the configurations {', '.join(configs)} runs on {', '.join(devices)}")
+    return (
+        args.family,
+        args.out,
+        args.workers,
+        args.minutes,
+        devices,
+        args.seed,
+        args.cuda_share,
+        args.max_programs,
+        args.all_templates,
+        configs,
+    )
+
+
+def checked_devices(parser: argparse.ArgumentParser, text: str, family: str | None = None) -> tuple[str, ...]:
+    """Return the available devices of a --devices value that a family can use, or end with a usage error."""
+    try:
+        devices = requested_devices(text)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if family is None:
+        return devices
+    usable = family_devices(family, devices)
+    if not usable:
+        parser.error(f"the {family} family runs only on {', '.join(FAMILY_DEVICES[family])}")
+    return usable
 
 
 def program_problem(path: Path) -> str | None:
@@ -291,14 +487,43 @@ def program_problem(path: Path) -> str | None:
     return None
 
 
+def check_command(args: argparse.Namespace, configs: list[str]) -> int:
+    """Check a program file, print its verdict, save a finding under --out, and return the exit code."""
+    result = check_file(args.program, args.device, configs, args.invalid_inputs, args.timeout)
+    verdict = result["verdict"]
+    if args.json:
+        print(json.dumps(verdict, indent=2))
+    else:
+        print_verdict(verdict)
+    problems = machine_problems(verdict)
+    if problems:
+        print("the machine, not the program, caused the errors:\n" + "\n".join(problems), file=sys.stderr)
+        return EXIT_CODES["environment"]
+    if args.out is not None:
+        save_check(args.out, result)
+    return EXIT_CODES.get(verdict["status"], 3)
+
+
+def machine_problems(verdict: dict) -> list[str]:
+    """Return a line for each configuration whose compile error a trivial program on the same device repeats."""
+    failed = tuple(dict.fromkeys(f["config"] for f in verdict.get("findings", []) if f["kind"] == "error"))
+    if not failed:
+        return []
+    failures = failed_pairs(required_pairs((verdict["device"],), failed))
+    return [problem_line(key, error) for key, error in failures.items()]
+
+
 def check_file(path: Path, device: str, configs: list[str], invalid_inputs: bool, timeout: float) -> dict:
     """Check a program file in a child process, which reports a hang or a crash with the run in progress."""
+    source = path.read_text()
+    # Programs of the same file name from different folders get their own finding folders.
+    digest = hashlib.sha256(source.encode()).hexdigest()[:8]
     job = {
         "id": 0,
-        "source": path.read_text(),
+        "source": source,
         "name": path.stem,
         "family": "check",
-        "seed": path.stem,
+        "seed": f"{path.stem}-{digest}",
         "device": device,
         "configs": configs,
         "invalid_inputs": invalid_inputs,
@@ -335,29 +560,23 @@ def save_check(out: Path, result: dict) -> None:
         "severity": "gross" if any(f.get("severity") == "gross" for f in verdict["findings"]) else "",
         "folder": str(folder.relative_to(out)),
     }
-    with (out / "results.jsonl").open("a") as results:
+    with open_results(out) as results:
         results.write(json.dumps(record) + "\n")
     print(f"saved {folder}; shrink it with: torchparity reduce {out}")
 
 
-def _count(number: int, noun: str) -> str:
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
-
-
 def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     """Fuzz, reduce, group, and triage with other builds, then name the command that writes each new report."""
-    available = tuple(d for d in args.devices.split(",") if d and (d != "cuda" or torch.cuda.is_available()))
-    devices = family_devices(args.family, available)
-    if not devices:
-        parser.error(f"the {args.family} family runs only on {', '.join(FAMILY_DEVICES[args.family])}")
+    arguments = campaign_arguments(parser, args)
+    devices = arguments[4]
     try:
         builds = {name: build["paths"] for name, build in resolve_builds(args.build).items()}
     except ValueError as exc:
         parser.error(str(exc))
     workers = min(args.workers, 4)
-    campaign(args.family, args.out, workers, args.minutes, devices, 0, 0.6, None, False)
+    campaign(*arguments)
     with lock_run(args.out, "run"):
-        reduce_run(args.out, workers)
+        reduce_run(args.out, workers, minutes=args.reduce_minutes)
         complete_reductions(args.out, workers)
         if builds:
             triage_groups(args.out, workers, builds, devices=devices)
@@ -365,7 +584,7 @@ def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if not new:
         print(f"no new group in {args.out}; torchparity groups {args.out} lists the groups of bugs found before")
         return 0
-    print(f"{len(new)} new groups; each command below writes the report of one:")
+    print(f"{len(new)} new {'group' if len(new) == 1 else 'groups'}; each command below writes the report of one:")
     for g in new:
         print(f"  {g['count']:3d}  {g['stage']} {g['kind']} {g['cause'] or '-'}")
         print(f"       torchparity report {args.out / g['folders'][0]}" + "".join(f" --build {b}" for b in args.build))
@@ -392,13 +611,15 @@ def print_verdict(verdict: dict) -> None:
     if verdict["status"] in ("crash", "timeout"):
         cause = f"died with {verdict['eager_error']}" if verdict["status"] == "crash" else "ran out of time"
         print(f"  the check process {cause} during the {verdict.get('stage') or 'first'} run")
+    elif verdict["status"] == "environment":
+        print(f"  {verdict.get('eager_error') or 'the machine failed the check'}")
     elif verdict.get("eager_error"):
         print(f"  the uncompiled run raised {verdict['eager_error']}")
     if verdict.get("random"):
         print("  the program draws random numbers; Inductor runs with fallback_random, other configurations skip")
     for name, parts in verdict.get("compiled", {}).items():
         graphs, breaks = parts["graphs"], parts["graph_breaks"]
-        print(f"  {name:<12} compiled {_count(graphs, 'graph')} with {_count(breaks, 'graph break')}")
+        print(f"  {name:<12} compiled {counted(graphs, 'graph')} with {counted(breaks, 'graph break')}")
     for finding in verdict["findings"]:
         if finding["kind"] == "error":
             print(f"  {finding['config']:<12} error  {finding['error']}")
@@ -421,7 +642,7 @@ def print_groups(run: Path) -> int:
     if not found:
         print(f"no reduced finding yet; next: torchparity reduce {run}")
         return 0
-    print(f"{len(known)} groups of bugs found before, {len(found) - len(known)} new")
+    print(f"{counted(len(known), 'group')} of bugs found before, {len(found) - len(known)} new")
     first = next((g for g in found if not g["bug"]), found[0])
     print(f"next: torchparity triage {run}, or torchparity report {run / first['folders'][0]}")
     return 0
@@ -443,7 +664,7 @@ def print_found_bugs(builds: dict[str, dict], workers: int) -> int:
         for name, column in columns.items()
     ]
     print("; ".join(counts))
-    return 0
+    return 1 if any(state == PRESENT for state in states.values()) else 0
 
 
 def print_summary(run: Path) -> int:
@@ -471,8 +692,11 @@ def print_summary(run: Path) -> int:
         print("most common errors of the uncompiled run:")
         for text, count in errors.most_common(5):
             print(f"  {count:5d}  {text}")
-    if any(r.get("folder") for r in records):
+    folders = [run / r["folder"] for r in records if r.get("folder")]
+    if any(not (folder / "reduced.json").exists() for folder in folders):
         print(f"next: torchparity reduce {run}")
+    elif folders:
+        print(f"next: torchparity groups {run}")
     return 0
 
 

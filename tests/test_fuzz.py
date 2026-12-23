@@ -1,13 +1,16 @@
 import itertools
 import json
 import os
+from collections import deque
 
 import pytest
 
 import torchparity.fuzz as fuzz
 from torchparity.found_bugs import FOUND_BUGS, TEMPLATES_VARIABLE
 from torchparity.fuzz import campaign, campaign_jobs, family_devices, seeds_to_recheck
+from torchparity.preflight import UNAVAILABLE_VARIABLE, PreflightFailed
 from torchparity.run_folder import RunBusy, lock_run, read_json
+from torchparity.run_folder import read_results as read_results_of
 
 GROSS = {"config": "aot_eager", "kind": "mismatch", "severity": "gross", "mismatches": []}
 PRECISION = {"config": "inductor", "kind": "mismatch", "severity": "precision", "mismatches": []}
@@ -21,11 +24,13 @@ BUILD = {"torch": "2.15.0", "git": "abc", "path": "/torch", "python": "3.14.0"}
 def known_build(monkeypatch):
     monkeypatch.setattr(fuzz, "build_of", lambda python_path="": BUILD)
     monkeypatch.setattr(fuzz, "probe_states", lambda bugs, python_path="", workers=2: (BUILD, {}))
+    monkeypatch.setattr(fuzz, "failed_pairs", lambda keys: {})
 
 
 def fake_pool(findings, interrupt_after=None):
     class FakePool:
         seeds: list[int] = []
+        pending: deque = deque()
 
         def __init__(self, size, folder, timeout, recycle=200):
             pass
@@ -126,12 +131,12 @@ def test_campaign_refuses_a_folder_that_another_command_writes_to(tmp_path, monk
     campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
 
 
-def test_interrupted_campaign_prints_its_totals_and_how_to_continue(tmp_path, monkeypatch, capsys):
+def test_interrupted_campaign_prints_its_totals_and_passes_the_interruption_on(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(fuzz, "WorkerPool", fake_pool([PRECISION], interrupt_after=2))
-    counts = campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=5)
-    out = capsys.readouterr().out
-    assert sum(counts.values()) == 2
-    assert "interrupted after 2 programs" in out and "run the same command to continue" in out
+    with pytest.raises(KeyboardInterrupt):
+        campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=5)
+    assert "interrupted after 2 programs: mismatch 2" in capsys.readouterr().out
+    assert len(records(tmp_path)) == 2
 
 
 def test_campaign_records_the_pytorch_build_and_ends_with_the_next_command(tmp_path, monkeypatch, capsys):
@@ -189,3 +194,127 @@ def test_seeds_to_recheck_include_the_seeds_that_the_machine_failed():
     records = [{"seed": 0, "status": "ok"}, {"seed": 1, "status": "environment"}, {"seed": 2, "status": "ok"}]
     assert seeds_to_recheck(records, [0], []) == ([1], [])
     assert seeds_to_recheck(records, [0], [1]) == ([], [1])
+
+
+def test_campaign_stops_before_any_check_when_the_machine_cannot_compile_a_required_configuration(
+    tmp_path, monkeypatch
+):
+    pool = fake_pool([PRECISION])
+    pool.seeds = []
+    monkeypatch.setattr(fuzz, "WorkerPool", pool)
+    monkeypatch.setattr(fuzz, "failed_pairs", lambda keys: {k: "fatal error: Python.h: No such file" for k in keys})
+    with pytest.raises(PreflightFailed, match="inductor cannot compile on cpu; this machine lacks .*Python.h"):
+        campaign("python", tmp_path, 1, 1.0, ("cpu",), max_jobs=3)
+    assert pool.seeds == [] and not (tmp_path / "results.jsonl").exists()
+
+
+def test_campaign_leaves_out_the_optional_configurations_that_fail_the_preflight(tmp_path, monkeypatch, capsys):
+    seen = {}
+
+    class EnvironmentPool(fake_pool([PRECISION])):
+        def run(self, jobs, on_result, until=None):
+            seen["unavailable"] = os.environ.get(UNAVAILABLE_VARIABLE)
+            super().run(jobs, on_result, until)
+
+    asked = []
+
+    def failing(keys):
+        asked.extend(keys)
+        return {"cuda:inductor-cpp-wrapper": "OSError: CUDA_HOME environment variable is not set"}
+
+    monkeypatch.setattr(fuzz, "WorkerPool", EnvironmentPool)
+    monkeypatch.setattr(fuzz, "failed_pairs", failing)
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu", "cuda"), max_jobs=1)
+    assert set(asked) == {
+        "cpu:inductor",
+        "cuda:inductor",
+        "cpu:inductor-cpp-wrapper",
+        "cuda:inductor-cpp-wrapper",
+        "cuda:inductor-max-autotune",
+    }
+    assert seen["unavailable"] == "cuda:inductor-cpp-wrapper"
+    assert "left out inductor-cpp-wrapper on cuda" in capsys.readouterr().out
+    assert UNAVAILABLE_VARIABLE not in os.environ
+
+
+def test_campaign_checks_only_the_requested_configurations_and_caches_the_passed_ones(tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(fuzz, "WorkerPool", fake_pool([PRECISION]))
+    monkeypatch.setattr(fuzz, "failed_pairs", lambda keys: asked.append(list(keys)) or {})
+    for cpath in ("", "", "/elsewhere"):
+        monkeypatch.setenv("CPATH", cpath)
+        campaign("tensor", tmp_path, 1, 1.0, ("cpu", "cuda"), max_jobs=1, configs=("openvino", "aot_eager"))
+    assert [keys for keys in asked if keys] == [["cpu:openvino"], ["cpu:openvino"]]
+
+
+def test_campaign_jobs_run_only_on_devices_where_a_requested_configuration_applies():
+    jobs = list(itertools.islice(campaign_jobs("tensor", ("cpu", "cuda"), 0, 0.6, 600.0, ("openvino",)), 20))
+    assert {job["device"] for job in jobs} == {"cpu"}
+
+
+def stopped_run(out):
+    lines = [json.dumps({"family": "tensor", "seed": s, "device": "cpu", "status": "ok"}) for s in (0, 5)]
+    (out / "results.jsonl").write_text("\n".join(lines) + "\n")
+
+
+def test_a_campaign_stopped_after_one_recheck_keeps_the_seeds_it_never_sent_for_the_next_run(tmp_path, monkeypatch):
+    class LookaheadPool(fake_pool([PRECISION])):
+        def run(self, jobs, on_result, until=None):
+            taken = [next(jobs) for _ in range(3)]
+            self.pending = deque(taken[1:])
+            super().run(iter(taken[:1]), on_result, until)
+
+    stopped_run(tmp_path)
+    monkeypatch.setattr(fuzz, "WorkerPool", LookaheadPool)
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",))
+    record = read_json(tmp_path / "run.json")
+    assert record is not None and record["rechecked"] == []
+    assert seeds_to_recheck(read_results_of(tmp_path), [0, 6], record["rechecked"]) == ([2, 3, 4], [])
+
+
+def test_a_recheck_seed_sent_to_a_worker_without_a_result_counts_as_checked_again(tmp_path, monkeypatch):
+    class InterruptedPool(fake_pool([PRECISION])):
+        def run(self, jobs, on_result, until=None):
+            next(jobs)
+            self.pending = deque()
+            raise KeyboardInterrupt
+
+    stopped_run(tmp_path)
+    monkeypatch.setattr(fuzz, "WorkerPool", InterruptedPool)
+    with pytest.raises(KeyboardInterrupt):
+        campaign("tensor", tmp_path, 1, 1.0, ("cpu",))
+    record = read_json(tmp_path / "run.json")
+    assert record is not None and record["rechecked"] == [1]
+
+
+def test_a_campaign_continues_a_folder_that_check_out_also_wrote_to(tmp_path, monkeypatch):
+    pool = fake_pool([PRECISION])
+    pool.seeds = []
+    monkeypatch.setattr(fuzz, "WorkerPool", pool)
+    lines = [
+        {"family": "tensor", "seed": 0, "device": "cpu", "status": "ok"},
+        {"family": "check", "seed": "program-1a2b3c4d", "device": "cpu", "status": "mismatch"},
+        {"family": "tensor", "seed": 2, "device": "cpu", "status": "ok"},
+    ]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=2)
+    assert pool.seeds == [1, 3]
+
+
+def test_seeds_to_recheck_include_the_seeds_in_flight_below_the_first_saved_seed():
+    records = [{"seed": 3}, {"seed": 4}]
+    assert seeds_to_recheck(records, [0], []) == ([0, 1, 2], [])
+    assert seeds_to_recheck(records, [], []) == ([], [])
+
+
+def test_campaign_counts_one_bug_and_one_seed_in_the_singular(tmp_path, monkeypatch, capsys):
+    bug = next(b for b in FOUND_BUGS if b.family == "python")
+    monkeypatch.setattr(fuzz, "FOUND_BUGS", [bug])
+    monkeypatch.setattr(fuzz, "probe_states", lambda bugs, python_path="", workers=2: (BUILD, {bug.id: "present"}))
+    monkeypatch.setattr(fuzz, "WorkerPool", fake_pool([PRECISION]))
+    lines = [json.dumps({"family": "python", "seed": s, "device": "cpu", "status": "ok"}) for s in (0, 2)]
+    (tmp_path / "results.jsonl").write_text("\n".join(lines) + "\n")
+    campaign("python", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
+    out = capsys.readouterr().out
+    assert "probing 1 bug found before" in out and "left out the templates of 1 bug that" in out
+    assert "checking again 1 seed that a stopped run left without a result" in out

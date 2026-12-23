@@ -22,7 +22,13 @@ except ImportError:
 
 MAX_RESIDENT_MB = float(os.environ.get("TORCHPARITY_MAX_RESIDENT_MB", "2000"))
 CUDA_FAILURES = ("CUDA error", "CUDA driver error", "CUDA out of memory", "AcceleratorError")
-ENVIRONMENT_FAILURES = ("file too short", "invalid ELF header", "busy or unavailable")
+ENVIRONMENT_FAILURES = (
+    "file too short",
+    "invalid ELF header",
+    "busy or unavailable",
+    "CUDA_HOME environment variable is not set",
+    "Python.h",
+)
 
 
 def torch_settings() -> dict:

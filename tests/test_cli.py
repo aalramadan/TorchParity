@@ -1,15 +1,21 @@
+import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
 import torch
 
+import torchparity
 import torchparity.cli as cli
+import torchparity.fuzz as fuzz
+from torchparity import preflight
 from torchparity.cli import main
 from torchparity.findings import finding_folders
 from torchparity.found_bugs import FOUND_BUGS
 from torchparity.generators import generate
-from torchparity.run_folder import RunBusy
+from torchparity.preflight import PreflightFailed
+from torchparity.run_folder import RunBusy, lock_run
 from torchparity.triage import primary_target
 
 PROGRAM = "import torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    return T.randn(3)\n"
@@ -69,14 +75,43 @@ def test_fuzz_rejects_an_unknown_device(tmp_path, calls, capsys):
     assert calls == []
 
 
+@pytest.mark.parametrize("command", ["fuzz", "run"])
+def test_fuzz_and_run_reject_an_unknown_device_with_exit_code_2(command, tmp_path, calls, capsys):
+    error = usage_error([command, "--out", str(tmp_path), "--devices", "tpu"], capsys)
+    assert "unknown devices: tpu; known: cpu, cuda" in error
+    assert calls == []
+
+
+def test_triage_rejects_an_unknown_device_with_exit_code_2(tmp_path, calls, capsys):
+    (tmp_path / "results.jsonl").write_text("")
+    assert "unknown devices: tpu" in usage_error(["triage", str(tmp_path), "--devices", "tpu"], capsys)
+    assert calls == []
+
+
+def test_run_rejects_a_gpu_that_pytorch_cannot_use(tmp_path, calls, capsys, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert "none of the requested devices is available" in usage_error(
+        ["run", "--out", str(tmp_path), "--devices", "cuda"], capsys
+    )
+    assert calls == []
+
+
+def test_a_device_added_to_the_device_table_is_accepted_by_every_command(tmp_path, calls, monkeypatch):
+    monkeypatch.setitem(preflight.DEVICES, "tpu", lambda: True)
+    assert main(["fuzz", "--out", str(tmp_path / "fuzz"), "--devices", "tpu"]) == 0
+    assert calls[0][1][4] == ("tpu",)
+    (tmp_path / "results.jsonl").write_text("")
+    assert main(["triage", str(tmp_path), "--devices", "cpu,tpu"]) == 0
+
+
 def test_fuzz_rejects_devices_that_the_family_cannot_use(tmp_path, calls, capsys, monkeypatch):
-    monkeypatch.setattr(cli.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     assert "python" in usage_error(["fuzz", "--family", "python", "--out", str(tmp_path), "--devices", "cuda"], capsys)
     assert calls == []
 
 
 def test_fuzz_passes_the_devices_that_the_family_can_use(tmp_path, calls, monkeypatch):
-    monkeypatch.setattr(cli.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     assert main(["fuzz", "--family", "python", "--out", str(tmp_path), "--devices", "cpu,cuda"]) == 0
     assert calls[0][1][4] == ("cpu",)
 
@@ -94,7 +129,7 @@ def test_fuzz_rejects_an_unknown_configuration(tmp_path, calls, capsys):
 
 
 def test_fuzz_rejects_configurations_that_no_requested_device_runs(tmp_path, calls, capsys, monkeypatch):
-    monkeypatch.setattr(cli.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     argv = ["fuzz", "--out", str(tmp_path), "--devices", "cuda", "--configs", "openvino"]
     assert "openvino" in usage_error(argv, capsys)
     assert calls == []
@@ -199,9 +234,10 @@ def test_check_saves_a_finding_that_reduce_reads(tmp_path, capsys):
     out = tmp_path / "run"
     assert main(["check", write(tmp_path, "mismatch.py", MISMATCH), "--configs", "eager", "--out", str(out)]) == 1
     folders = finding_folders(out)
-    assert [f.name for f in folders] == ["check-cpu-mismatch"]
+    name = f"check-cpu-mismatch-{hashlib.sha256(MISMATCH.encode()).hexdigest()[:8]}"
+    assert [f.name for f in folders] == [name]
     assert primary_target(json.loads((folders[0] / "verdict.json").read_text())) is not None
-    assert json.loads((out / "results.jsonl").read_text())["folder"] == "findings/check-cpu-mismatch"
+    assert json.loads((out / "results.jsonl").read_text())["folder"] == f"findings/{name}"
     assert "torchparity reduce" in capsys.readouterr().out
 
 
@@ -274,9 +310,15 @@ def test_an_interrupted_command_ends_with_a_message_and_no_traceback(tmp_path, m
 def test_bugs_prints_the_state_of_each_bug_on_the_running_build_and_counts_them(monkeypatch, capsys):
     states = {bug.id: "present" for bug in FOUND_BUGS}
     monkeypatch.setattr(cli, "probe_states", lambda python_path="", workers=2: ({"torch": "2.15.0"}, states))
-    assert main(["bugs"]) == 0
+    assert main(["bugs"]) == 1
     out = capsys.readouterr().out
     assert "format-spec" in out and f"{len(FOUND_BUGS)} of {len(FOUND_BUGS)} present on PyTorch 2.15.0" in out
+
+
+def test_bugs_exits_with_0_when_no_bug_is_present_on_the_running_build(monkeypatch):
+    states = {bug.id: "gone" for bug in FOUND_BUGS}
+    monkeypatch.setattr(cli, "probe_states", lambda python_path="", workers=2: ({"torch": "2.17.0"}, states))
+    assert main(["bugs"]) == 0
 
 
 def test_bugs_refuses_a_build_folder_that_does_not_exist(tmp_path, capsys):
@@ -314,7 +356,7 @@ def test_run_fuzzes_reduces_and_groups_then_names_the_report_command_of_each_new
     assert main(["run", "--family", "python", "--out", str(tmp_path), "--minutes", "1", "--devices", "cpu"]) == 0
     assert [name for name, _ in calls] == ["campaign", "reduce", "complete"]
     lines = capsys.readouterr().out.splitlines()
-    assert lines[-3] == "1 new groups; each command below writes the report of one:"
+    assert lines[-3] == "1 new group; each command below writes the report of one:"
     assert lines[-1].strip() == f"torchparity report {tmp_path / 'findings/p-1'}"
 
 
@@ -323,3 +365,250 @@ def test_summary_counts_checks_that_the_machine_failed_and_names_the_recheck(tmp
     (tmp_path / "results.jsonl").write_text(json.dumps(record) + "\n")
     assert main(["summary", str(tmp_path)]) == 0
     assert "such as a lack of memory: 1; the same fuzz command checks them again" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["fuzz", "run"])
+def test_fuzz_and_run_end_with_exit_code_9_and_the_missing_piece_when_the_preflight_fails(
+    command, tmp_path, calls, monkeypatch, capsys
+):
+    def failing(*args, **kwargs):
+        raise PreflightFailed(
+            "inductor cannot compile on cpu; this machine lacks the header files of Python (Python.h)"
+        )
+
+    monkeypatch.setattr(cli, "campaign", failing)
+    assert main([command, "--out", str(tmp_path), "--devices", "cpu"]) == 9
+    assert "Python.h" in capsys.readouterr().err
+    assert calls == []
+
+
+def compile_error_check(monkeypatch):
+    verdict = {
+        "status": "error",
+        "device": "cpu",
+        "seconds": 1.0,
+        "findings": [
+            {"config": "inductor", "kind": "error", "error": "InductorError: CppCompileError: C++ compile error"}
+        ],
+    }
+    result = {"family": "check", "seed": "program", "device": "cpu", "source": PROGRAM, "verdict": verdict}
+    monkeypatch.setattr(cli, "check_file", lambda *args: result)
+
+
+def test_check_reports_a_compile_error_that_the_machine_causes_with_exit_code_9_and_saves_nothing(
+    tmp_path, monkeypatch, capsys
+):
+    compile_error_check(monkeypatch)
+    monkeypatch.setattr(cli, "failed_pairs", lambda keys: {k: "fatal error: Python.h: No such file" for k in keys})
+    out = tmp_path / "run"
+    assert main(["check", write(tmp_path, "program.py", PROGRAM), "--configs", "inductor", "--out", str(out)]) == 9
+    assert "this machine lacks the header files of Python (Python.h)" in capsys.readouterr().err
+    assert not (out / "results.jsonl").exists() and finding_folders(out) == []
+
+
+def test_check_keeps_a_compile_error_that_the_preflight_does_not_explain(tmp_path, monkeypatch):
+    compile_error_check(monkeypatch)
+    monkeypatch.setattr(cli, "failed_pairs", lambda keys: {})
+    assert main(["check", write(tmp_path, "program.py", PROGRAM), "--configs", "inductor"]) == 3
+
+
+def test_check_out_keeps_two_different_programs_of_the_same_file_name_apart(tmp_path, capsys):
+    out = tmp_path / "run"
+    for folder, source in (("a", MISMATCH), ("b", MISMATCH.replace("x + 1", "x + 2"))):
+        (tmp_path / folder).mkdir()
+        assert (
+            main(["check", write(tmp_path / folder, "program.py", source), "--configs", "eager", "--out", str(out)])
+            == 1
+        )
+    folders = finding_folders(out)
+    assert len(folders) == 2
+    assert {(f / "program.py").read_text() for f in folders} == {MISMATCH, MISMATCH.replace("x + 1", "x + 2")}
+    assert [r["folder"] for r in map(json.loads, (out / "results.jsonl").read_text().splitlines())] == [
+        str(f.relative_to(out)) for f in folders
+    ]
+
+
+def test_ctrl_c_during_the_fuzz_phase_of_run_stops_run_with_exit_code_130(tmp_path, calls, monkeypatch, capsys):
+    class InterruptedPool:
+        pending = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, jobs, on_result, until=None):
+            raise KeyboardInterrupt
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "campaign", fuzz.campaign)
+    monkeypatch.setattr(fuzz, "WorkerPool", InterruptedPool)
+    monkeypatch.setattr(fuzz, "build_of", lambda python_path="": {"torch": "2.16.0"})
+    monkeypatch.setattr(fuzz, "probe_states", lambda bugs, python_path="", workers=2: ({}, {}))
+    monkeypatch.setattr(fuzz, "failed_pairs", lambda keys: {})
+    assert main(["run", "--family", "python", "--out", str(tmp_path), "--devices", "cpu"]) == 130
+    assert calls == []
+    assert "run the same command to continue" in capsys.readouterr().out
+
+
+def test_run_passes_the_options_of_fuzz_to_the_campaign(tmp_path, calls):
+    argv = ["run", "--out", str(tmp_path), "--devices", "cpu", "--configs", "openvino", "--seed", "5"]
+    argv += ["--max-programs", "7", "--cuda-share", "0.3", "--all-templates", "--workers", "2", "--minutes", "1.5"]
+    assert main(argv) == 0
+    assert calls[0] == ("campaign", ("tensor", tmp_path, 2, 1.5, ("cpu",), 5, 0.3, 7, True, ("openvino",)))
+
+
+def test_fuzz_and_run_offer_the_same_options_of_a_campaign():
+    commands = cli.build_parser()._subparsers._group_actions[0].choices
+    options = {name: {o for a in commands[name]._actions for o in a.option_strings} for name in ("fuzz", "run")}
+    assert options["fuzz"] <= options["run"]
+
+
+def test_version_prints_the_version_of_the_package(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"torchparity {torchparity.__version__}"
+
+
+def test_every_option_of_every_command_has_a_help_text():
+    commands = cli.build_parser()._subparsers._group_actions[0].choices
+    missing = [
+        f"{name} {action.dest}" for name, command in commands.items() for action in command._actions if not action.help
+    ]
+    assert missing == []
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--workers", "0"],
+        ["--workers", "-2"],
+        ["--minutes", "-1"],
+        ["--minutes", "0"],
+        ["--max-programs", "0"],
+        ["--cuda-share", "1.5"],
+        ["--seed", "-1"],
+    ],
+)
+@pytest.mark.parametrize("command", ["fuzz", "run"])
+def test_fuzz_and_run_reject_values_that_would_check_nothing(command, options, tmp_path, calls, capsys):
+    assert options[0] in usage_error([command, "--out", str(tmp_path), *options], capsys)
+    assert calls == []
+
+
+def test_fuzz_rejects_an_out_path_that_is_a_file(tmp_path, calls, capsys):
+    (tmp_path / "file").write_text("")
+    assert "not a folder" in usage_error(["fuzz", "--out", str(tmp_path / "file")], capsys)
+
+
+@pytest.mark.parametrize("options", [["--workers", "0"], ["--limit", "0"]])
+def test_reduce_rejects_values_that_are_not_positive(options, tmp_path, calls, capsys):
+    (tmp_path / "results.jsonl").write_text("")
+    assert options[0] in usage_error(["reduce", str(tmp_path), *options], capsys)
+    assert calls == []
+
+
+def test_check_rejects_a_timeout_that_is_not_positive(tmp_path, capsys):
+    assert "--timeout" in usage_error(["check", write(tmp_path, "program.py", PROGRAM), "--timeout", "-5"], capsys)
+
+
+@pytest.mark.parametrize("command", ["fuzz", "run", "reduce"])
+def test_the_help_of_fuzz_run_and_reduce_lists_the_exit_codes(command, capsys):
+    with pytest.raises(SystemExit):
+        main([command, "--help"])
+    out = capsys.readouterr().out
+    assert all(f"\n  {code} " in out for code in (0, 1, 2, 130))
+
+
+def test_run_passes_its_reduction_minutes_to_the_reduction(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "campaign", lambda *args: None)
+    monkeypatch.setattr(cli, "reduce_run", lambda run, workers, **kwargs: seen.update(kwargs))
+    monkeypatch.setattr(cli, "complete_reductions", lambda run, workers: None)
+    monkeypatch.setattr(cli, "group_findings", lambda run: [])
+    assert main(["run", "--out", str(tmp_path), "--devices", "cpu", "--reduce-minutes", "2"]) == 0
+    assert seen == {"minutes": 2.0}
+
+
+def test_fuzz_refuses_a_folder_that_holds_a_run_of_another_family(tmp_path, calls, capsys):
+    (tmp_path / "run.json").write_text(json.dumps({"family": "tensor"}))
+    error = usage_error(["fuzz", "--family", "python", "--out", str(tmp_path), "--devices", "cpu"], capsys)
+    assert "holds a run of the tensor family" in error
+    assert calls == []
+
+
+def test_check_out_refuses_a_folder_that_fuzz_writes_to_before_it_checks(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "run"
+    monkeypatch.setattr(cli, "check_file", lambda *args: pytest.fail("checked a program for a busy folder"))
+    lock = lock_run(out, "fuzz")
+    try:
+        argv = ["check", write(tmp_path, "mismatch.py", MISMATCH), "--configs", "eager", "--out", str(out)]
+        assert "another torchparity command is writing to" in usage_error(argv, capsys)
+    finally:
+        lock.close()
+    assert not (out / "findings").exists()
+
+
+def test_each_status_of_check_has_its_own_exit_code_and_a_line_in_the_help():
+    assert len(set(cli.EXIT_CODES.values())) == len(cli.EXIT_CODES)
+    for status, code in cli.EXIT_CODES.items():
+        assert f"\n  {code:<3}{status}: " in cli.CHECK_EPILOG
+    assert "SIGKILL" in cli.CHECK_EPILOG and "--invalid-inputs" in cli.CHECK_EPILOG
+
+
+def test_check_prints_a_failure_of_the_machine_on_its_own_line(capsys):
+    error = "the environment failed, not the program: the machine killed the check process twice with signal 9"
+    cli.print_verdict({"status": "environment", "device": "cpu", "seconds": 1.0, "findings": [], "eager_error": error})
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == f"  {error}" and "raised" not in lines[1]
+
+
+def test_validate_refuses_an_issue_number_without_a_program(capsys):
+    assert "no program for issue 209999" in usage_error(["validate", "--issue", "185382", "--issue", "209999"], capsys)
+
+
+@pytest.mark.parametrize(("flagged", "code"), [(True, 1), (False, 0), (None, 0)])
+def test_validate_exits_with_1_when_it_flags_a_program_of_a_fixed_issue(flagged, code, monkeypatch, capsys):
+    row = {"issue": 185382, "title": "t", "status": "ok", "flagged": flagged}
+    monkeypatch.setattr(cli, "validate", lambda issues=None: {"torch": "2.16.0", "rows": [row]})
+    assert main(["validate", "--issue", "185382"]) == code
+
+
+def test_groups_counts_one_group_in_the_singular(tmp_path, monkeypatch, capsys):
+    group = {"stage": "Inductor", "kind": "value", "cause": "sin", "count": 1, "folders": ["findings/a"]}
+    monkeypatch.setattr(cli, "complete_reductions", lambda run: 0)
+    monkeypatch.setattr(
+        cli, "group_findings", lambda run: [{**group, "bug": "b", "title": "t"}, {**group, "bug": None}]
+    )
+    (tmp_path / "results.jsonl").write_text("")
+    assert main(["groups", str(tmp_path)]) == 0
+    assert "1 group of bugs found before, 1 new" in capsys.readouterr().out
+
+
+def test_summary_names_reduce_while_a_finding_lacks_its_reduction_and_groups_after(tmp_path, capsys):
+    record = {"family": "tensor", "seed": 1, "device": "cpu", "status": "mismatch", "folder": "findings/tensor-cpu-1"}
+    (tmp_path / "results.jsonl").write_text(json.dumps(record) + "\n")
+    folder = tmp_path / "findings" / "tensor-cpu-1"
+    folder.mkdir(parents=True)
+    (folder / "verdict.json").write_text(json.dumps({"status": "mismatch", "device": "cpu", "findings": []}))
+    assert main(["summary", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == f"next: torchparity reduce {tmp_path}"
+    (folder / "reduced.json").write_text(json.dumps({"reproduced": True}))
+    assert main(["summary", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == f"next: torchparity groups {tmp_path}"
+
+
+def test_every_command_limits_inductor_to_one_compile_thread_in_its_children(tmp_path, monkeypatch):
+    monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising=False)
+    (tmp_path / "results.jsonl").write_text("")
+    assert main(["summary", str(tmp_path)]) == 0
+    assert os.environ["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
+
+
+def test_validate_passes_verbose_to_the_printout(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "validate", lambda issues=None: {"torch": "2.16.0", "rows": []})
+    monkeypatch.setattr(cli, "print_validation", lambda result, out=None, verbose=False: seen.update(verbose=verbose))
+    assert main(["validate", "--verbose"]) == 0
+    assert seen == {"verbose": True}

@@ -7,7 +7,19 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from torchparity.child_check import build_of
+from torchparity.compile_configs import resolve_configs
 from torchparity.found_bugs import FOUND_BUGS, GONE, TEMPLATES_VARIABLE, probe_states
+from torchparity.preflight import (
+    GENERATED,
+    UNAVAILABLE_VARIABLE,
+    PreflightFailed,
+    environment_key,
+    failed_pairs,
+    missing_piece,
+    optional_pairs,
+    problem_line,
+    required_pairs,
+)
 from torchparity.run_folder import (
     RUN_RECORD,
     latest_records,
@@ -26,6 +38,11 @@ FAMILY_TIMEOUT = {"tensor": 600.0, "python": 120.0}
 FAMILY_RECYCLE = {"tensor": 150, "python": 1000}
 FINDING_FOLDERS = ("findings", "errors", "crashes")
 ENVIRONMENT = "environment"
+
+
+def counted(number: int, noun: str) -> str:
+    """Return a number with its noun, in the plural unless the number is 1."""
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 def finding_folder(out: Path, result: dict) -> Path:
@@ -53,6 +70,12 @@ def family_devices(family: str, devices: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(d for d in devices if d in FAMILY_DEVICES.get(family, devices))
 
 
+def job_devices(family: str, devices: tuple[str, ...], configs: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Return the devices of a campaign: those of the family on which a requested configuration applies."""
+    allowed = family_devices(family, devices)
+    return tuple(d for d in allowed if not configs or resolve_configs(list(configs), d))
+
+
 def campaign_jobs(
     family: str,
     devices: tuple[str, ...],
@@ -66,7 +89,7 @@ def campaign_jobs(
 
     Jobs with configs run under those configurations in place of the ones that each program picks.
     """
-    allowed = family_devices(family, devices)
+    allowed = job_devices(family, devices, configs)
     for i, seed in enumerate(itertools.chain(recheck, itertools.count(first_seed))):
         if "cuda" in allowed and "cpu" in allowed:
             device = "cuda" if (seed * 7919) % 1000 < cuda_share * 1000 else "cpu"
@@ -89,7 +112,8 @@ def seeds_to_recheck(records: list[dict], starts: list[int], rechecked: list[int
         return [], []
     # The machine failed these checks, for example by a lack of memory, and says nothing about their programs.
     failed = {r["seed"] for r in latest_records(records) if r.get("status") == ENVIRONMENT}
-    bounds = sorted(set(starts) | {min(seen)})
+    # Without a record of its campaigns, a run folder starts at its lowest saved seed.
+    bounds = sorted(set(starts)) or [min(seen)]
     missing = []
     for start, end in zip(bounds, [*bounds[1:], None], strict=True):
         inside = [s for s in seen if s >= start and (end is None or s < end)]
@@ -114,17 +138,48 @@ def campaign(
 ) -> Counter:
     """Generate and check programs of a family for a number of minutes and save every finding."""
     lock = lock_run(out, "fuzz")
-    before = os.environ.get(TEMPLATES_VARIABLE)
+    before = {name: os.environ.get(name) for name in (TEMPLATES_VARIABLE, UNAVAILABLE_VARIABLE)}
     try:
         return _campaign(
             family, out, workers, minutes, devices, first_seed, cuda_share, max_jobs, all_templates, configs
         )
     finally:
-        if before is None:
-            os.environ.pop(TEMPLATES_VARIABLE, None)
-        else:
-            os.environ[TEMPLATES_VARIABLE] = before
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         lock.close()
+
+
+def check_compilers(
+    family: str, out: Path, devices: tuple[str, ...], configs: tuple[str, ...], record: dict, build: dict
+) -> list[str]:
+    """Compile a trivial program for each configuration that a campaign may use; return the pairs to leave out.
+
+    A requested configuration, or Inductor for generated programs, that fails stops the campaign with
+    PreflightFailed. The passed pairs stay in the run record for the same build and compiler variables.
+    """
+    required = required_pairs(devices, configs or (GENERATED,))
+    optional = optional_pairs(devices) if family == "tensor" and not configs else []
+    key = environment_key(build)
+    cached = record.get("preflight", {})
+    passed = set(cached.get("passed", [])) if cached.get("key") == key else set()
+    pending = [k for k in required + optional if k not in passed]
+    failures = {}
+    if pending:
+        print(f"checking that this machine compiles for {', '.join(pending)}", flush=True)
+        failures = failed_pairs(pending)
+    record["preflight"] = {"key": key, "passed": sorted(passed | {k for k in pending if k not in failures})}
+    blocking = [k for k in required if k in failures]
+    if blocking:
+        write_json(out / RUN_RECORD, record)
+        raise PreflightFailed("\n".join(problem_line(k, failures[k]) for k in blocking))
+    left = [k for k in optional if k in failures]
+    for k in left:
+        device, name = k.split(":", 1)
+        print(f"left out {name} on {device}: this machine lacks {missing_piece(name, failures[k])}", flush=True)
+    return left
 
 
 def templates_to_switch(family: str, record: dict, build: dict, all_templates: bool) -> list[str]:
@@ -140,7 +195,7 @@ def templates_to_switch(family: str, record: dict, build: dict, all_templates: b
     if same_build(saved.get("build", {}), build):
         states = saved.get("states", {})
     else:
-        print(f"probing {len(bugs)} bugs found before on PyTorch {build.get('torch')}", flush=True)
+        print(f"probing {counted(len(bugs), 'bug')} found before on PyTorch {build.get('torch')}", flush=True)
         _, states = probe_states(bugs)
         record["found_bugs"] = {"build": build, "states": states}
     gone = [bug.id for bug in bugs if states.get(bug.id) == GONE]
@@ -149,7 +204,7 @@ def templates_to_switch(family: str, record: dict, build: dict, all_templates: b
         print(f"switched on the templates of {', '.join(gone)}: this build no longer shows these bugs", flush=True)
     if kept:
         print(
-            f"left out the templates of {len(kept)} bugs that this build still shows ({', '.join(kept)}); "
+            f"left out the templates of {counted(len(kept), 'bug')} that this build still shows ({', '.join(kept)}); "
             "--all-templates switches them on",
             flush=True,
         )
@@ -168,9 +223,9 @@ def _campaign(
     all_templates: bool,
     configs: tuple[str, ...],
 ) -> Counter:
-    os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
     counts: Counter = Counter()
-    records = read_results(out)
+    # A folder may also hold the findings of check --out, whose seeds are names of program files.
+    records = [r for r in read_results(out) if r.get("family") == family and type(r.get("seed")) is int]
     record = read_json(out / RUN_RECORD) or {}
     campaigns = record.get("campaigns", [])
     if records:
@@ -179,9 +234,12 @@ def _campaign(
         print(f"{out / 'results.jsonl'} holds seeds up to {highest}; continuing at seed {first_seed}", flush=True)
     recheck, given_up = seeds_to_recheck(records, [c["first_seed"] for c in campaigns], record.get("rechecked", []))
     if recheck:
-        print(f"checking again {len(recheck)} seeds that a stopped run left without a result", flush=True)
+        print(f"checking again {counted(len(recheck), 'seed')} that a stopped run left without a result", flush=True)
     if given_up:
-        print(f"left out {len(given_up)} seeds that stopped twice without a result: {given_up[:10]}", flush=True)
+        print(
+            f"left out {counted(len(given_up), 'seed')} that stopped twice without a result: {given_up[:10]}",
+            flush=True,
+        )
     build = build_of()
     if record.get("build") and not same_build(record["build"], build):
         print(
@@ -189,6 +247,8 @@ def _campaign(
             f"the programs checked from now on run on PyTorch {build.get('torch')}",
             flush=True,
         )
+    devices = job_devices(family, devices, configs)
+    os.environ[UNAVAILABLE_VARIABLE] = ",".join(check_compilers(family, out, devices, configs, record, build))
     switched = templates_to_switch(family, record, build, all_templates)
     os.environ[TEMPLATES_VARIABLE] = ",".join(switched)
     started = time.time()
@@ -204,12 +264,11 @@ def _campaign(
         family=family,
         build=build,
         campaigns=campaigns,
-        rechecked=sorted(set(record.get("rechecked", [])) | set(recheck)),
+        rechecked=record.get("rechecked", []),
     )
     write_json(out / RUN_RECORD, record)
     print(
-        f"checking {family} programs on {', '.join(family_devices(family, devices))} with PyTorch "
-        f"{build.get('torch')} for {minutes:g} minutes",
+        f"checking {family} programs on {', '.join(devices)} with PyTorch {build.get('torch')} for {minutes:g} minutes",
         flush=True,
     )
     last_report = [started]
@@ -219,6 +278,7 @@ def _campaign(
     def on_result(result: dict) -> None:
         verdict = result["verdict"]
         counts[verdict["status"]] += 1
+        answered.add(result["seed"])
         folder = save_result(out, result)
         flagged = [f for f in verdict.get("findings", []) if f["kind"] != "error"]
         gross = any(f.get("severity") == "gross" for f in flagged)
@@ -247,7 +307,15 @@ def _campaign(
             )
 
     pool = WorkerPool(workers, out / "workers", timeout, FAMILY_RECYCLE.get(family, 200))
-    source = campaign_jobs(family, devices, first_seed, cuda_share, timeout, configs, recheck)
+    taken: list[int] = []
+    answered: set[int] = set()
+
+    def taking(jobs):
+        for job in jobs:
+            taken.append(job["seed"])
+            yield job
+
+    source = taking(campaign_jobs(family, devices, first_seed, cuda_share, timeout, configs, recheck))
     if max_jobs is not None:
         source = itertools.islice(source, max_jobs)
     interrupted = False
@@ -258,11 +326,18 @@ def _campaign(
     finally:
         pool.close()
         results.close()
+        # The pool takes jobs ahead of its workers; a seed still in its queue was never sent.
+        waiting = {job["seed"] for job in pool.pending}
+        lost = {s for s in taken if s in set(recheck) and s not in answered and s not in waiting}
+        if lost:
+            record["rechecked"] = sorted(set(record["rechecked"]) | lost)
+            write_json(out / RUN_RECORD, record)
     totals = ", ".join(f"{k} {v}" for k, v in counts.most_common())
     if interrupted:
-        print(f"interrupted after {sum(counts.values())} programs: {totals}; run the same command to continue")
-    else:
-        print(f"done {sum(counts.values())} programs: {totals}", flush=True)
+        print(f"interrupted after {sum(counts.values())} programs: {totals}", flush=True)
+        print(closing_line(out), flush=True)
+        raise KeyboardInterrupt
+    print(f"done {sum(counts.values())} programs: {totals}", flush=True)
     print(closing_line(out), flush=True)
     return counts
 

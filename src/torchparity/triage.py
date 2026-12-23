@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 from torchparity.child_check import check_in_child, config_fields
-from torchparity.compile_configs import CONFIGS, LOCALIZATION, Config
+from torchparity.compile_configs import CONFIGS, LOCALIZATION, Config, resolve_configs
 from torchparity.finding_causes import stage_of
 from torchparity.reduce import (
     CRASH,
@@ -92,7 +92,9 @@ def triage(
         for backend in stages:
             job([backend], target.device, f"backend:{backend}", inference)
     other = "cpu" if target.device == "cuda" else "cuda"
-    if devices is None or other in devices:
+    rerun = devices is None or other in devices
+    applies = base is None or bool(resolve_configs([target.config], other))
+    if rerun and applies:
         job([target.config], other, f"device:{other}")
     tags = {j["id"]: j["tag"] for j in jobs}
     with ThreadPoolExecutor(1 + len(other_builds or {})) as threads:
@@ -117,12 +119,16 @@ def triage(
         "reproduced": f"{reproduced} of {repeats}",
         "backends": backends,
         "component": COMPONENTS.get(first, stage_of(first)) if first else None,
-        "other_device": {
-            "device": other,
-            "mismatch": keeps_target(by_tag.get(f"device:{other}", {}), target),
-            "status": by_tag.get(f"device:{other}", {}).get("verdict", {}).get("status"),
-        }
-        if devices is None or other in devices
+        "other_device": (
+            {
+                "device": other,
+                "mismatch": keeps_target(by_tag.get(f"device:{other}", {}), target),
+                "status": by_tag.get(f"device:{other}", {}).get("verdict", {}).get("status"),
+            }
+            if applies
+            else {"device": other, "mismatch": None, "status": "not applicable"}
+        )
+        if rerun
         else None,
         "builds": build_reports,
     }

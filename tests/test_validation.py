@@ -85,3 +85,37 @@ def test_unstable_program_is_checked_several_times_and_counts_the_flagged_runs(t
     assert row["flagged"] and row["runs"].startswith("flagged ") and row["runs"].endswith(" of 5")
     print_validation(result)
     assert "runs)" in capsys.readouterr().out
+
+
+NOISY = """
+import os
+import sys
+
+import torch
+
+ISSUE = 900002
+TITLE = "a program whose checks write warnings"
+DEVICE = "cpu"
+CONFIG = "eager"
+
+
+def fn(x):
+    print("warning from python", file=sys.stderr)
+    os.write(2, b"warning from c\\n")
+    return x + 1
+
+
+def inputs(T):
+    return (T.randn(4),)
+"""
+
+
+def test_validate_keeps_the_warnings_of_each_check_in_its_row_and_prints_them_only_when_verbose(tmp_path, capfd):
+    (tmp_path / "issue_900002.py").write_text(NOISY)
+    result = validate(tmp_path)
+    assert "warning from" not in capfd.readouterr().err
+    assert "warning from python" in result["rows"][0]["log"] and "warning from c" in result["rows"][0]["log"]
+    print_validation(result)
+    assert "warning from" not in capfd.readouterr().out
+    print_validation(result, verbose=True)
+    assert "    warning from c" in capfd.readouterr().out
