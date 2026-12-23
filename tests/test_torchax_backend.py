@@ -1,0 +1,123 @@
+import importlib.util
+import pkgutil
+import tomllib
+from pathlib import Path
+
+import pytest
+import torch
+
+from torchparity.compile_configs import CONFIGS
+
+torchax_backend = pytest.importorskip("torchparity.torchax_backend", reason="the torchax extra is not installed")
+needs_libtpu = pytest.mark.skipif(importlib.util.find_spec("libtpu") is None, reason="libtpu is not installed")
+PYPROJECT = Path(__file__).parents[1] / "pyproject.toml"
+
+
+def compiled(fn, *args, **options):
+    torch._dynamo.reset()
+    with torch.no_grad():
+        return torch.compile(fn, backend=torchax_backend.torchax_backend, dynamic=False, options=options)(*args)
+
+
+def test_values_and_dtypes_match_pytorch_with_int64_and_float64_kept():
+    def fn(x, i, d):
+        y = torch.nn.functional.layer_norm(x @ x.t(), (3,))
+        return y.sum(0), i.sum(), (i * 3).cumsum(0), d.exp(), y > 0
+
+    args = (torch.randn(3, 3), torch.arange(5) * 2**40, torch.randn(3, dtype=torch.float64))
+    expected = fn(*args)
+    found = compiled(fn, *args)
+
+    assert [t.dtype for t in found] == [t.dtype for t in expected]
+    assert all(type(t) is torch.Tensor and t.device.type == "cpu" for t in found)
+    assert torch.equal(found[1], expected[1]) and torch.equal(found[2], expected[2])
+    assert torch.allclose(found[0], expected[0], atol=1e-6) and torch.allclose(found[3], expected[3])
+
+
+def test_input_mutations_and_views_of_inputs_survive_the_jax_run():
+    def fn(x):
+        x.add_(1)
+        return x.t(), x * 2
+
+    eager_x = torch.randn(2, 3)
+    compiled_x = eager_x.clone()
+    expected = fn(eager_x)
+    found = compiled(fn, compiled_x)
+
+    assert torch.equal(compiled_x, eager_x)
+    assert found[0]._base is compiled_x and torch.equal(found[1], expected[1])
+
+
+def test_outputs_own_writable_memory():
+    found = compiled(lambda x: x.exp(), torch.zeros(4))
+    found.add_(1)
+    assert torch.equal(found, torch.full((4,), 2.0))
+
+
+def test_tensor_constants_of_a_graph_reach_jax():
+    def fn(x):
+        return x * torch.tensor([1.0, 2.0, 3.0]) + torch.tensor(5, dtype=torch.int64)
+
+    x = torch.randn(3)
+    assert torch.allclose(compiled(fn, x), fn(x))
+
+
+def test_random_operators_run_again_without_leaking_jax_tracers():
+    def fn(x):
+        return x + torch.rand(4)
+
+    first, second = compiled(fn, torch.zeros(4)), compiled(fn, torch.zeros(4))
+    assert all(((t >= 0) & (t < 1)).all() for t in (first, second))
+
+
+def test_an_operator_without_a_jax_lowering_fails_with_its_name():
+    with pytest.raises(Exception, match="aten::special_airy_ai"):
+        compiled(torch.special.airy_ai, torch.randn(3))
+
+
+def test_loading_the_backend_keeps_torch_compile_and_the_attention_fast_path_of_pytorch():
+    assert torch.backends.mha.get_fastpath_enabled()
+    torch._dynamo.reset()
+    assert torch.equal(torch.compile(torch.sin, backend="aot_eager")(torch.ones(2)), torch.ones(2).sin())
+
+
+@needs_libtpu
+def test_the_topology_option_compiles_each_graph_for_the_tpu_and_takes_values_from_the_jax_cpu(monkeypatch):
+    topologies = []
+    describe = torchax_backend.topologies.get_topology_desc
+    monkeypatch.setattr(
+        torchax_backend.topologies, "get_topology_desc", lambda **k: topologies.append(k) or describe(**k)
+    )
+    torchax_backend.tpu_chip.cache_clear()
+    x = torch.randn(4, 4)
+
+    found = compiled(lambda x: (x @ x).relu(), x, topology="v5e:1x1")
+
+    assert topologies == [{"topology_name": "v5e:1x1", "platform": "tpu"}]
+    assert torch.allclose(found, (x @ x).relu(), atol=1e-6)
+
+
+@needs_libtpu
+def test_a_topology_that_the_tpu_compiler_rejects_fails_with_the_topology():
+    torchax_backend.tpu_chip.cache_clear()
+    with pytest.raises(Exception, match="TpuCompileFailed: the TPU compile for v9z:1x1 failed"):
+        compiled(torch.sin, torch.randn(3), topology="v9z:1x1")
+
+
+def test_the_tpu_platform_fails_where_jax_sees_no_tpu():
+    try:
+        torchax_backend.jax.devices("tpu")
+    except RuntimeError:
+        pass
+    else:
+        pytest.skip("JAX sees a TPU")
+    with pytest.raises(Exception, match="tpu"):
+        compiled(torch.sin, torch.randn(3), platform="tpu")
+
+
+def test_the_entry_point_of_the_package_names_the_backend_of_the_torchax_configurations():
+    backends = tomllib.loads(PYPROJECT.read_text())["project"]["entry-points"]["torch_dynamo_backends"]
+    names = {CONFIGS["torchax"].backend, CONFIGS["torchax-tpu"].backend}
+
+    assert set(backends) == names
+    assert pkgutil.resolve_name(backends[names.pop()]) is torchax_backend.torchax_backend

@@ -4,7 +4,7 @@ import inspect
 from torchparity.compile_configs import CONFIGS, Config
 from torchparity.finding_causes import path_tokens
 from torchparity.reduce import _python_literal
-from torchparity.tensor_inputs import SPECIAL_VALUES, float_profile
+from torchparity.tensor_inputs import SPECIAL_VALUES, float_profile, tensor_device
 
 SETTINGS = ("GRAD", "CALLS", "PROBE", "VARIANTS")
 KEPT_FUNCTIONS = ("fn", "scenario", "inputs", "make_data", "build")
@@ -205,7 +205,7 @@ def render_repro(
     without_factory = {
         s.name for s in tree.body if isinstance(s, ast.FunctionDef) and s.args.args and s.args.args[-1].arg == "T"
     }
-    rewriter = _FactoryCallRewriter(device, without_factory)
+    rewriter = _FactoryCallRewriter(tensor_device(device), without_factory)
     # A setting that the program itself reads, such as CALLS in a scenario, stays in the script.
     read = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
     body = []

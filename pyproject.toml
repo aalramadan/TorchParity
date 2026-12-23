@@ -18,7 +18,11 @@ halide = ["halide>=22.1"]
 iree = ["iree-turbine>=3.9"]
 onnxruntime = ["onnxruntime>=1.32", "onnxscript>=0.7"]
 openvino = ["openvino>=2026.5"]
+torchax = ["torchax>=0.0.13", "jax>=0.12", "jax[tpu]>=0.12; sys_platform == 'linux'"]
 tvm = ["apache-tvm>=0.27"]
+
+[project.entry-points.torch_dynamo_backends]
+torchparity_torchax = "torchparity.torchax_backend:torchax_backend"
 
 [project.urls]
 Repository = "https://github.com/aalramadan/TorchParity"

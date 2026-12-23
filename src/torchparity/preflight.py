@@ -3,6 +3,7 @@
 The compile check runs a trivial program in a child process with an empty Inductor cache.
 """
 
+import functools
 import json
 import os
 import subprocess
@@ -14,12 +15,17 @@ from pathlib import Path
 import torch
 
 from torchparity.child_check import child_environment
-from torchparity.compile_configs import CONFIGS, resolve_configs
+from torchparity.compile_configs import CONFIGS, ON_TPU, TPU_TOPOLOGY_VARIABLE, resolve_configs
+from torchparity.tensor_inputs import tensor_device
 
 DEVICES: dict[str, Callable[[], bool]] = {
     "cpu": lambda: True,
     "cuda": lambda: torch.cuda.is_available(),
+    "tpu": lambda: tpu_problem() is None,
 }
+# A child process asks JAX for the TPU and leaves it free for the workers; the lock file that libtpu keeps after
+# the offline TPU compiles would otherwise hide whether a TPU is there.
+TPU_CHECK = "import jax\njax.devices('tpu')\n"
 # Every generated program compiles under Inductor; the tensor generator samples these configurations on these
 # devices only after they pass the preflight of the run.
 GENERATED = "inductor"
@@ -28,13 +34,29 @@ UNAVAILABLE_VARIABLE = "TORCHPARITY_UNAVAILABLE_CONFIGS"
 # A backend of Dynamo alone needs no compiler; options and modes of Inductor that need more than Inductor itself.
 NO_COMPILER = ("eager", "aot_eager", "aot_eager_decomp_partition")
 OWN_TOOLCHAIN = ("cpp_wrapper", "cpu_backend", "cuda_backend")
-KEY_VARIABLES = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "CUDA_HOME", "CUDA_PATH", "CC", "CXX", "PATH")
+KEY_VARIABLES = (
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "CUDA_HOME",
+    "CUDA_PATH",
+    "CC",
+    "CXX",
+    "PATH",
+    TPU_TOPOLOGY_VARIABLE,
+)
 TRIVIAL = "def trivial(x):\n    return (x @ x.t()).sin() + 1\n"
 MISSING_PIECES = (
     ("Python.h", "the header files of Python (Python.h): install python3-dev, or put the folder of Python.h on CPATH"),
     ("CUDA_HOME", "CUDA_HOME, the folder of the CUDA toolkit, such as /usr/local/cuda"),
     ("InvalidCxxCompiler", "a C++ compiler, such as g++"),
     ("No such file or directory: 'g++'", "a C++ compiler, such as g++"),
+    (
+        "torchax failed at import",
+        "a torchax that imports with this PyTorch, which a release on PyPI may lag behind: "
+        "pip install 'torchax @ git+https://github.com/google/torchax'",
+    ),
+    ("JAX TPU support not installed", "libtpu, the TPU compiler of JAX: pip install 'jax[tpu]'"),
 )
 PACKAGE_ERRORS = ("No module named", "ModuleNotFoundError", "ImportError", "InvalidBackend", "not installed")
 EXTRAS = {
@@ -43,6 +65,8 @@ EXTRAS = {
     "tvm": "tvm",
     "iree": "iree",
     "inductor-halide": "halide",
+    "torchax": "torchax",
+    "torchax-tpu": "torchax",
 }
 
 
@@ -60,8 +84,30 @@ def requested_devices(text: str) -> tuple[str, ...]:
         raise ValueError(f"--devices names no device; known: {', '.join(DEVICES)}")
     available = tuple(d for d in requested if DEVICES[d]())
     if not available:
-        raise ValueError(f"none of the requested devices is available: {', '.join(requested)}")
+        raise ValueError(f"none of the requested devices is available: {'; '.join(map(unavailable, requested))}")
     return available
+
+
+def unavailable(device: str) -> str:
+    """Return a device that this machine lacks, with what a TPU needs."""
+    if device != "tpu":
+        return device
+    return f"tpu: JAX sees no TPU ({tpu_problem()}); a machine with a TPU needs pip install 'torchparity[torchax]'"
+
+
+@functools.cache
+def tpu_problem(timeout: float = 300.0) -> str | None:
+    """Return why JAX sees no TPU on this machine, or None where jax.devices("tpu") succeeds."""
+    environment = dict(os.environ, ALLOW_MULTIPLE_LIBTPU_LOAD="1")
+    try:
+        process = subprocess.run(
+            [sys.executable, "-c", TPU_CHECK], env=environment, capture_output=True, text=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        return f"no answer from jax.devices('tpu') within {timeout:.0f} s"
+    if process.returncode == 0:
+        return None
+    return next((line.strip() for line in reversed(process.stderr.splitlines()) if line.strip()), "no message")
 
 
 def toolchain(name: str) -> str | None:
@@ -83,10 +129,11 @@ def pair(device: str, name: str) -> str:
 def required_pairs(devices: tuple[str, ...], names: tuple[str, ...]) -> list[str]:
     """Return the device:config pairs to compile for configurations on the devices where each applies."""
     found = [
-        pair(device, toolchain(name))
+        pair(device, toolchain(config.name))
         for name in names
         for device in devices
-        if resolve_configs([name], device) and toolchain(name)
+        for config in resolve_configs([name], device)
+        if toolchain(config.name)
     ]
     return list(dict.fromkeys(found))
 
@@ -146,13 +193,13 @@ def failed_pairs(keys: list[str], timeout: float = 900.0) -> dict[str, str]:
 def compile_error(key: str) -> str | None:
     """Compile and run the trivial program under a device:config pair; return the text of its error or None."""
     device, name = key.split(":", 1)
-    config = CONFIGS[name]
+    config = ON_TPU if device == "tpu" else CONFIGS[name]
     torch._dynamo.reset()
     namespace: dict = {}
     # A function from a file of an installed package could be skipped by Dynamo, which would compile nothing.
     exec(compile(TRIVIAL, "<torchparity preflight>", "exec"), namespace)
     try:
-        x = torch.randn(16, 16, device=device)
+        x = torch.randn(16, 16, device=tensor_device(device))
         with torch.set_grad_enabled(not config.inference), config.run_context():
             config.compile(namespace["trivial"])(x)
     except Exception as exc:

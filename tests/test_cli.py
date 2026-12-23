@@ -77,14 +77,14 @@ def test_fuzz_rejects_an_unknown_device(tmp_path, calls, capsys):
 
 @pytest.mark.parametrize("command", ["fuzz", "run"])
 def test_fuzz_and_run_reject_an_unknown_device_with_exit_code_2(command, tmp_path, calls, capsys):
-    error = usage_error([command, "--out", str(tmp_path), "--devices", "tpu"], capsys)
-    assert "unknown devices: tpu; known: cpu, cuda" in error
+    error = usage_error([command, "--out", str(tmp_path), "--devices", "npu"], capsys)
+    assert "unknown devices: npu; known: cpu, cuda, tpu" in error
     assert calls == []
 
 
 def test_triage_rejects_an_unknown_device_with_exit_code_2(tmp_path, calls, capsys):
     (tmp_path / "results.jsonl").write_text("")
-    assert "unknown devices: tpu" in usage_error(["triage", str(tmp_path), "--devices", "tpu"], capsys)
+    assert "unknown devices: npu" in usage_error(["triage", str(tmp_path), "--devices", "npu"], capsys)
     assert calls == []
 
 
@@ -93,6 +93,13 @@ def test_run_rejects_a_gpu_that_pytorch_cannot_use(tmp_path, calls, capsys, monk
     assert "none of the requested devices is available" in usage_error(
         ["run", "--out", str(tmp_path), "--devices", "cuda"], capsys
     )
+    assert calls == []
+
+
+def test_run_on_a_tpu_that_jax_cannot_see_exits_with_2_and_names_what_is_missing(tmp_path, calls, capsys, monkeypatch):
+    monkeypatch.setattr(preflight, "tpu_problem", lambda: "ModuleNotFoundError: No module named 'jax'")
+    error = usage_error(["run", "--out", str(tmp_path), "--devices", "tpu"], capsys)
+    assert "tpu: JAX sees no TPU (ModuleNotFoundError: No module named 'jax')" in error
     assert calls == []
 
 
