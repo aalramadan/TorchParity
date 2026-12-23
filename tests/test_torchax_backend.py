@@ -1,12 +1,15 @@
 import importlib.util
 import pkgutil
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import torch
 
-from torchparity.compile_configs import CONFIGS
+from torchparity import compile_configs
+from torchparity.compile_configs import CONFIGS, ON_TPU
+from torchparity.worker import run_job
 
 torchax_backend = pytest.importorskip("torchparity.torchax_backend", reason="the torchax extra is not installed")
 needs_libtpu = pytest.mark.skipif(importlib.util.find_spec("libtpu") is None, reason="libtpu is not installed")
@@ -147,6 +150,19 @@ def test_the_tpu_platform_fails_where_jax_sees_no_tpu():
         pytest.skip("JAX sees a TPU")
     with pytest.raises(Exception, match="tpu"):
         compiled(torch.sin, torch.randn(3), platform="tpu")
+
+
+def test_a_tpu_job_compares_torchax_on_the_device_with_the_uncompiled_run_on_the_cpu(tmp_path, monkeypatch):
+    platforms = []
+    devices = torchax_backend.jax.devices
+    # The JAX CPU stands in for the TPU, which this check of the whole job does not need.
+    monkeypatch.setattr(torchax_backend.jax, "devices", lambda name=None: platforms.append(name) or devices("cpu"))
+    monkeypatch.setattr(compile_configs, "ON_TPU", replace(ON_TPU, backend=torchax_backend.torchax_backend))
+
+    result = run_job({"id": 0, "family": "tensor", "seed": 3, "device": "tpu"}, tmp_path / "program.py")
+
+    assert result["device"] == "tpu" and result["verdict"]["status"] == "ok", result["verdict"]
+    assert platforms and set(platforms) == {"tpu"}
 
 
 def test_the_entry_point_of_the_package_names_the_backend_of_the_torchax_configurations():
