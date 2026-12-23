@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torchparity"
-version = "0.1.0"
+version = "0.2.0"
 description = "Finds the PyTorch programs whose results change under torch.compile"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -12,6 +12,13 @@ license-files = ["LICENSE"]
 authors = [{ name = "Ali Al-Ramadan" }]
 requires-python = ">=3.11"
 dependencies = ["torch>=2.14"]
+
+[project.optional-dependencies]
+onnxruntime = ["onnxruntime>=1.32", "onnxscript>=0.7"]
+openvino = ["openvino>=2026.5"]
+
+[project.urls]
+Repository = "https://github.com/aalramadan/TorchParity"
 
 [project.scripts]
 torchparity = "torchparity.cli:main"
