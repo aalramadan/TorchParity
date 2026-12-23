@@ -345,3 +345,43 @@ def test_rendered_script_exits_with_0_when_the_runs_differ_only_in_rounding_or_g
     assert "exit" not in namespace
     assert not namespace["differs"](torch.ones(3, requires_grad=True) * 2, torch.ones(3, requires_grad=True) + 1)
     assert namespace["differs"](torch.tensor([0.0]), torch.tensor([1e-3])) and namespace["differs"](0.0, -0.0)
+
+
+SCENARIO_READS_CALLS = """import torch
+CALLS = 2
+
+def fn(a0):
+    return (a0.sin(),)
+
+def inputs(T):
+    return (T.tensor([0.5, 1.0]),)
+
+def scenario(f, T):
+    args = inputs(T)
+    return [T.snap(f(*args)) for _ in range(CALLS)]
+"""
+
+VARIANT_RETURNS_A_NUMBER = """import torch
+VARIANTS = ["inputs_resized"]
+
+def fn(x):
+    return x.shape[0] + 1
+
+def inputs(T):
+    return (T.randn(3),)
+
+def inputs_resized(T):
+    return (T.randn(5),)
+"""
+
+
+@pytest.mark.parametrize(
+    ("source", "path", "kind"),
+    [(SCENARIO_READS_CALLS, "[1][0]", "value"), (VARIANT_RETURNS_A_NUMBER, "[1]['out']", "python")],
+)
+def test_rendered_script_keeps_the_constants_imports_and_calls_that_its_program_needs(source, path, kind, tmp_path):
+    script = render_repro(source, "eager", "cpu", path, kind)
+    assert "import copy" in script
+    done = run_script(script, tmp_path)
+    assert done.returncode == 0, done.stderr[-500:]
+    assert "uncompiled result" in done.stdout

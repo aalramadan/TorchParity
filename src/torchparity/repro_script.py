@@ -74,8 +74,9 @@ LIKE = "torch.randn(tuple({t}.shape), dtype=torch.float64).to(torch.bfloat16).to
 class _FactoryCallRewriter(ast.NodeTransformer):
     """Rewrites the calls of the tensor factory T into plain torch calls on the device of the finding."""
 
-    def __init__(self, device: str):
+    def __init__(self, device: str, without_factory: set[str]):
         self.device = device
+        self.without_factory = without_factory
         self.uses_special = False
         self.uses_profiles = False
         self.uses_snap = False
@@ -83,6 +84,11 @@ class _FactoryCallRewriter(ast.NodeTransformer):
     def visit_Call(self, node: ast.Call) -> ast.AST:
         self.generic_visit(node)
         func = node.func
+        last = node.args[-1] if node.args else None
+        if isinstance(func, ast.Name) and func.id in self.without_factory and isinstance(last, ast.Name):
+            if last.id == "T":
+                node.args = node.args[:-1]
+            return node
         if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "T"):
             return node
         kwargs = {k.arg: ast.unparse(k.value) for k in node.keywords}
@@ -196,10 +202,16 @@ def render_repro(
     if random and config.backend == "inductor":
         config = config.with_fallback_random()
     tree = ast.parse(source)
-    rewriter = _FactoryCallRewriter(device)
+    without_factory = {
+        s.name for s in tree.body if isinstance(s, ast.FunctionDef) and s.args.args and s.args.args[-1].arg == "T"
+    }
+    rewriter = _FactoryCallRewriter(device, without_factory)
+    # A setting that the program itself reads, such as CALLS in a scenario, stays in the script.
+    read = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
     body = []
     for stmt in tree.body:
-        if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) and t.id in SETTINGS for t in stmt.targets):
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else []
+        if targets and all(isinstance(t, ast.Name) and t.id in SETTINGS and t.id not in read for t in targets):
             continue
         if isinstance(stmt, ast.FunctionDef) and stmt.args.args and stmt.args.args[-1].arg == "T":
             stmt.args.args = stmt.args.args[:-1]
@@ -231,7 +243,8 @@ def render_repro(
         "    torch.manual_seed(0)",
         f"    f = {compile_call(config, target)} if compiled else {target}",
     ]
-    imports = _imports(tree, rewriter, fresh)
+    snaps = rewriter.uses_snap or "snap(" in "\n".join(lines)
+    imports = _imports(tree, snaps, fresh)
     if config.compiled_autograd:
         imports += "\nfrom torch._dynamo import compiled_autograd"
     if callable(config.backend):
@@ -241,7 +254,7 @@ def render_repro(
         values = _python_literal(list(SPECIAL_VALUES))
         text = PROFILE_HELPER if rewriter.uses_profiles else SPECIAL_HELPER
         helpers.append(text.format(values=values, float_profile=inspect.getsource(float_profile)))
-    helpers += [SNAP_HELPER] if rewriter.uses_snap or "snap(" in "\n".join(lines) else []
+    helpers += [SNAP_HELPER] if snaps else []
     helpers.append(DIFFERS_HELPER)
     run = "\n".join(head + lines)
     main = _main(shown, kind, config)
@@ -251,10 +264,10 @@ def render_repro(
     return "\n\n\n".join(part.strip() for part in parts if part.strip()) + "\n"
 
 
-def _imports(tree: ast.Module, rewriter: _FactoryCallRewriter, fresh: bool) -> str:
+def _imports(tree: ast.Module, snaps: bool, fresh: bool) -> str:
     present = {a.name for s in tree.body if isinstance(s, ast.Import) for a in s.names}
     needed = {"re", "sys", "torch"} - present
-    if rewriter.uses_snap:
+    if snaps:
         needed.add("copy")
     if fresh:
         needed.add("runpy")
