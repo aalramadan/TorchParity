@@ -14,6 +14,11 @@ def test_the_same_seed_gives_the_same_program():
         assert generate(family, 7, "cpu").source == generate(family, 7, "cpu").source
 
 
+def test_a_tpu_seed_gives_the_program_of_the_cpu():
+    assert 'DEVICE = "cpu"' in generate("tensor", 3, "tpu").source
+    assert all(generate("tensor", seed, "tpu").source == generate("tensor", seed, "cpu").source for seed in range(5))
+
+
 def test_different_seeds_give_different_programs():
     sources = {generate("tensor", seed, "cpu").source for seed in range(5)}
     assert len(sources) == 5

@@ -1,7 +1,11 @@
+import os
+import subprocess
+import sys
+
 import pytest
 import torch
 
-from torchparity.compile_configs import CONFIGS, resolve_configs, sampled_configs
+from torchparity.compile_configs import CONFIGS, TPU_TOPOLOGY_VARIABLE, resolve_configs, sampled_configs
 
 
 def test_only_freezing_and_the_compilers_for_deployment_run_without_grad():
@@ -154,3 +158,26 @@ def test_fuzzing_adds_compiled_autograd_to_a_small_share_of_programs():
 def test_new_configurations_are_known_by_name():
     assert CONFIGS["inductor-fullgraph"].fullgraph
     assert CONFIGS["inductor-compiled-autograd"].compiled_autograd
+
+
+def test_torchax_runs_on_jax_with_static_shapes_and_its_own_random_numbers_on_the_cpu_only():
+    for name in ("torchax", "torchax-tpu"):
+        config = CONFIGS[name]
+        assert config.backend == "torchparity_torchax" and config.dynamic is False and config.own_random
+        assert resolve_configs([name], "cpu") == [config] and resolve_configs([name], "cuda") == []
+    assert dict(CONFIGS["torchax"].options) == {}
+    assert dict(CONFIGS["torchax-tpu"].options) == {"topology": "v5e:1x1"}
+
+
+def test_the_tpu_topology_of_torchax_tpu_comes_from_its_environment_variable():
+    script = "from torchparity.compile_configs import CONFIGS; print(dict(CONFIGS['torchax-tpu'].options))"
+    environment = dict(os.environ, **{TPU_TOPOLOGY_VARIABLE: "v4:2x2x1"})
+    done = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "{'topology': 'v4:2x2x1'}"
+
+
+def test_every_check_on_a_tpu_runs_torchax_there():
+    (config,) = resolve_configs(["inductor", "openvino", "torchax-tpu"], "tpu")
+    assert config.name == "torchax" and dict(config.options) == {"platform": "tpu"}
+    with pytest.raises(ValueError, match="inductr"):
+        resolve_configs(["inductr"], "tpu")

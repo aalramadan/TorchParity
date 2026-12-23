@@ -1,11 +1,46 @@
+import importlib.util
 import os
+import tomllib
+from pathlib import Path
 
 import pytest
 
 from torchparity import preflight
-from torchparity.preflight import failed_pairs, missing_piece, problem_line, required_pairs, sampled, toolchain
+from torchparity.preflight import (
+    failed_pairs,
+    missing_piece,
+    problem_line,
+    requested_devices,
+    required_pairs,
+    sampled,
+    toolchain,
+)
 
 HIDDEN_PACKAGE = 'raise ImportError("hidden for a test")\n'
+BROKEN_TORCHAX = "raise AttributeError(\"The underlying op of 'aten.prod' has no overload name 'dim_Dimname'\")\n"
+PYPROJECT = Path(__file__).parents[1] / "pyproject.toml"
+needs_torchax = pytest.mark.skipif(
+    importlib.util.find_spec("torchax") is None or importlib.util.find_spec("libtpu") is None,
+    reason="the torchax extra with libtpu is not installed",
+)
+
+
+def installed_entry_points(folder: Path) -> Path:
+    """Write the metadata of torchparity with the entry points of pyproject.toml, as an install of the package does."""
+    project = tomllib.loads(PYPROJECT.read_text())["project"]
+    info = folder / f"torchparity-{project['version']}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: torchparity\nVersion: {project['version']}\n")
+    groups = project["entry-points"].items()
+    (info / "entry_points.txt").write_text(
+        "".join(f"[{group}]\n" + "".join(f"{k} = {v}\n" for k, v in names.items()) for group, names in groups)
+    )
+    return folder
+
+
+def child_path(monkeypatch, *folders: Path) -> None:
+    paths = [str(f) for f in folders] + [os.environ.get("PYTHONPATH", "")]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(p for p in paths if p))
 
 
 def test_toolchain_checks_inductor_once_and_each_compiler_of_its_own():
@@ -14,6 +49,7 @@ def test_toolchain_checks_inductor_once_and_each_compiler_of_its_own():
     assert toolchain("inductor-cpp-wrapper") == "inductor-cpp-wrapper"
     assert toolchain("inductor-max-autotune") == "inductor-max-autotune"
     assert toolchain("inductor-halide") == "inductor-halide" and toolchain("openvino") == "openvino"
+    assert toolchain("torchax") == "torchax" and toolchain("torchax-tpu") == "torchax-tpu"
 
 
 def test_required_pairs_keep_each_configuration_on_the_devices_where_it_applies():
@@ -22,6 +58,10 @@ def test_required_pairs_keep_each_configuration_on_the_devices_where_it_applies(
         "cpu:inductor",
         "cuda:inductor",
     ]
+
+
+def test_required_pairs_check_torchax_for_every_configuration_on_a_tpu():
+    assert required_pairs(("cpu", "tpu"), ("inductor", "openvino")) == ["cpu:inductor", "tpu:torchax", "cpu:openvino"]
 
 
 @pytest.mark.parametrize(
@@ -36,6 +76,14 @@ def test_required_pairs_keep_each_configuration_on_the_devices_where_it_applies(
         ("openvino", "ModuleNotFoundError: No module named 'openvino'", "pip install 'torchparity[openvino]'"),
         ("inductor-halide", "RuntimeError: halide python bindings not installed", "torchparity[halide]"),
         ("inductor", "RuntimeError: something else\n", "failed with: RuntimeError: something else"),
+        ("torchax", "ModuleNotFoundError: No module named 'jax'", "pip install 'torchparity[torchax]'"),
+        ("torchax", "InvalidBackend: Invalid backend: 'torchparity_torchax'", "pip install 'torchparity[torchax]'"),
+        (
+            "torchax",
+            "ImportError: torchax failed at import: AttributeError: The underlying op of 'aten.prod' has no overload",
+            "pip install 'torchax @ git+https://github.com/google/torchax'",
+        ),
+        ("torchax-tpu", "RuntimeError: JAX TPU support not installed; cannot generate TPU topology", "jax[tpu]"),
     ],
 )
 def test_missing_piece_names_what_the_machine_lacks(name, error, piece):
@@ -60,3 +108,51 @@ def test_sampled_leaves_out_only_the_pairs_that_the_preflight_of_the_run_named(m
     monkeypatch.setenv(preflight.UNAVAILABLE_VARIABLE, "cuda:inductor-cpp-wrapper")
     assert not sampled("cuda", "inductor-cpp-wrapper")
     assert sampled("cpu", "inductor-cpp-wrapper") and sampled("cuda", "inductor-max-autotune")
+
+
+def test_failed_pairs_name_the_fix_of_a_torchax_that_fails_at_import(tmp_path, monkeypatch):
+    (tmp_path / "torchax").mkdir()
+    (tmp_path / "torchax" / "__init__.py").write_text(BROKEN_TORCHAX)
+    child_path(monkeypatch, installed_entry_points(tmp_path / "installed"), tmp_path)
+    failures = failed_pairs(["cpu:torchax"])
+    line = problem_line("cpu:torchax", failures["cpu:torchax"])
+    assert "a torchax that imports with this PyTorch" in line and "git+https://github.com/google/torchax" in line
+
+
+def test_failed_pairs_name_the_extra_of_a_missing_torchax(tmp_path, monkeypatch):
+    (tmp_path / "torchax").mkdir()
+    (tmp_path / "torchax" / "__init__.py").write_text(HIDDEN_PACKAGE)
+    child_path(monkeypatch, installed_entry_points(tmp_path / "installed"), tmp_path)
+    failures = failed_pairs(["cpu:torchax"])
+    assert "pip install 'torchparity[torchax]'" in problem_line("cpu:torchax", failures["cpu:torchax"])
+
+
+@needs_torchax
+def test_failed_pairs_pass_torchax_on_the_cpu_and_send_a_tpu_check_to_the_tpu(tmp_path, monkeypatch):
+    child_path(monkeypatch, installed_entry_points(tmp_path))
+    failures = failed_pairs(["cpu:torchax", "cpu:torchax-tpu", "tpu:torchax"])
+    if "tpu:torchax" not in failures:
+        pytest.skip("JAX sees a TPU")
+    assert list(failures) == ["tpu:torchax"]
+    assert "Backend 'tpu' failed to initialize" in failures["tpu:torchax"]
+
+
+def test_a_tpu_is_available_only_where_jax_sees_one(tmp_path, monkeypatch):
+    (tmp_path / "jax").mkdir()
+    (tmp_path / "jax" / "__init__.py").write_text(HIDDEN_PACKAGE)
+    child_path(monkeypatch, tmp_path)
+    preflight.tpu_problem.cache_clear()
+    try:
+        assert not preflight.DEVICES["tpu"]()
+        assert preflight.tpu_problem() == "ImportError: hidden for a test"
+    finally:
+        preflight.tpu_problem.cache_clear()
+
+
+def test_requested_devices_name_what_a_missing_tpu_needs(monkeypatch):
+    monkeypatch.setattr(preflight, "tpu_problem", lambda: "RuntimeError: Backend 'tpu' failed to initialize")
+    with pytest.raises(ValueError, match="none of the requested devices is available: tpu") as raised:
+        requested_devices("tpu")
+    assert "JAX sees no TPU (RuntimeError: Backend 'tpu' failed to initialize)" in str(raised.value)
+    assert "pip install 'torchparity[torchax]'" in str(raised.value)
+    assert requested_devices("cpu,tpu") == ("cpu",)

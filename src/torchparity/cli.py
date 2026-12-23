@@ -164,7 +164,10 @@ def campaign_options() -> argparse.ArgumentParser:
         help="check processes at once; run reduces and triages with up to 4 (default: %(default)s)",
     )
     options.add_argument(
-        "--devices", default="cpu,cuda", help=f"comma-separated, from: {', '.join(DEVICES)} (default: %(default)s)"
+        "--devices",
+        default="cpu,cuda",
+        help=f"comma-separated, from: {', '.join(DEVICES)}; tpu checks torchax on a TPU against the CPU"
+        " (default: %(default)s)",
     )
     options.add_argument(
         "--seed", type=natural_int, default=0, help="first seed of a new run folder (default: %(default)s)"

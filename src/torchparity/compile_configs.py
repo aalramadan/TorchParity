@@ -1,3 +1,4 @@
+import os
 import random
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
@@ -64,6 +65,10 @@ class Config:
         )
 
 
+# The package registers the torchax backend with Dynamo by this name; Dynamo imports it only when a run uses it.
+TORCHAX_BACKEND = "torchparity_torchax"
+TPU_TOPOLOGY_VARIABLE = "TORCHPARITY_TPU_TOPOLOGY"
+
 CONFIGS = {
     c.name: c
     for c in (
@@ -108,8 +113,19 @@ CONFIGS = {
             own_random=True,
             restart_after_failed_call=True,
         ),
+        Config("torchax", backend=TORCHAX_BACKEND, dynamic=False, cpu_only=True, own_random=True),
+        Config(
+            "torchax-tpu",
+            backend=TORCHAX_BACKEND,
+            dynamic=False,
+            options=(("topology", os.environ.get(TPU_TOPOLOGY_VARIABLE, "v5e:1x1")),),
+            cpu_only=True,
+            own_random=True,
+        ),
     )
 }
+# A check on a TPU runs torchax there, whatever configurations it names, against the uncompiled run on the CPU.
+ON_TPU = replace(CONFIGS["torchax"], options=(("platform", "tpu"),))
 
 LOCALIZATION = ("eager", "aot_eager", "aot_eager_decomp_partition", "inductor")
 SAMPLED = "inductor-compiled-autograd"
@@ -121,6 +137,8 @@ def resolve_configs(names: list[str], device: str) -> list[Config]:
     unknown = [n for n in names if n not in CONFIGS]
     if unknown:
         raise ValueError(f"unknown configurations: {', '.join(unknown)}; known: {', '.join(CONFIGS)}")
+    if device == "tpu":
+        return [ON_TPU]
     return [c for c in (CONFIGS[n] for n in names) if not (c.cuda_only if device != "cuda" else c.cpu_only)]
 
 

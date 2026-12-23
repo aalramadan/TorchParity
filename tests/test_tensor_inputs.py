@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from torchparity.compare import compare_runs
-from torchparity.tensor_inputs import TensorFactory, TensorSnapshot, snapshot
+from torchparity.tensor_inputs import TensorFactory, TensorSnapshot, snapshot, tensor_device
 from torchparity.value_paths import flatten
 
 
@@ -140,3 +140,8 @@ def test_value_profiles_draw_subnormals_limits_and_negative_zeros():
 def test_an_unknown_value_profile_is_refused():
     with pytest.raises(ValueError, match="profile"):
         TensorFactory().special(3, profile="huge")
+
+
+def test_a_tpu_check_keeps_its_tensors_on_the_cpu():
+    assert tensor_device("tpu") == "cpu" and tensor_device("cuda") == "cuda"
+    assert TensorFactory("tpu").randn(2, 3).device.type == "cpu"

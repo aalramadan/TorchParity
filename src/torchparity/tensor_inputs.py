@@ -8,6 +8,13 @@ import torch
 SPECIAL_VALUES = (0.0, -0.0, 1.0, -1.0, 0.5, -2.5, math.inf, -math.inf, math.nan, 1e4, -3e3)
 # special: zeros of both signs, infinities, NaN, and extremes; limits: near the largest float or the integer limits.
 PROFILES = ("special", "subnormal", "limits", "negative_zero")
+# A check on a TPU compares the uncompiled run on the CPU with torchax on the TPU, which takes CPU tensors.
+TENSOR_DEVICES = {"tpu": "cpu"}
+
+
+def tensor_device(device: str) -> str:
+    """Return the PyTorch device of the tensors of a check on a device."""
+    return TENSOR_DEVICES.get(device, device)
 
 
 class TensorFactory:
@@ -19,7 +26,7 @@ class TensorFactory:
     """
 
     def __init__(self, device: str = "cpu", reference: bool = False):
-        self.device = device
+        self.device = tensor_device(device)
         self.reference = reference
 
     def dtype(self, dtype: torch.dtype) -> torch.dtype:
