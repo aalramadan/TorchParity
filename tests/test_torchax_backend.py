@@ -51,6 +51,32 @@ def test_input_mutations_and_views_of_inputs_survive_the_jax_run():
     assert found[0]._base is compiled_x and torch.equal(found[1], expected[1])
 
 
+def test_an_update_without_grad_reaches_a_view_of_a_leaf_that_requires_it():
+    def fn(x):
+        with torch.no_grad():
+            x.mul_(7)
+        return x + 1
+
+    eager_leaf, compiled_leaf = torch.ones(4, 2, requires_grad=True), torch.ones(4, 2, requires_grad=True)
+    expected = fn(eager_leaf[1:])
+    torch._dynamo.reset()
+    found = torch.compile(fn, backend=torchax_backend.torchax_backend, dynamic=False)(compiled_leaf[1:])
+    found.sum().backward()
+
+    assert torch.equal(found, expected) and torch.equal(compiled_leaf, eager_leaf)
+    assert torch.equal(compiled_leaf.grad[:, 0], torch.tensor([0.0, 1.0, 1.0, 1.0]))
+
+
+def test_updates_of_several_inputs_without_an_output_reach_each_input():
+    def fn(x, y):
+        x.add_(1)
+        y.copy_(x[0])
+
+    x, y = torch.zeros(2, 2), torch.zeros(2)
+    compiled(fn, x, y)
+    assert torch.equal(x, torch.ones(2, 2)) and torch.equal(y, torch.ones(2))
+
+
 def test_an_output_that_views_another_output_shares_its_storage():
     def fn(a):
         v0 = torch.outer(a, a)

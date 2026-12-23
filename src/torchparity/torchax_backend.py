@@ -43,12 +43,16 @@ def torchax_backend(graph, example_inputs, options: dict | None = None):
     The option platform names the JAX platform that computes the values, the default platform without it.
     The option topology also compiles each graph for one chip of that TPU topology and computes on the JAX CPU.
     """
-    return aot_autograd(fw_compiler=partial(_compile_graph, **(options or {})))(graph, example_inputs)
+    compiler = partial(_compile_graph, **(options or {}))
+    # Without its updates in the graph, AOTAutograd rejects an update of a view of a leaf, which inductor accepts.
+    return aot_autograd(fw_compiler=compiler, keep_inference_input_mutations=True)(graph, example_inputs)
 
 
 def _compile_graph(graph, example_inputs, platform: str | None = None, topology: str | None = None):
     """Compile an ATen graph with jax.jit for one JAX device and return a function that runs it on torch tensors."""
     device = jax.devices("cpu" if topology else platform)[0]
+    views = output_views(output_values(graph))
+    updated = _return_updates(graph)
     jitted = jax.jit(partial(_run_graph, graph))
     # The fake tensors of Dynamo would stand in for the tensor constants of the graph.
     with unset_fake_temporarily():
@@ -59,14 +63,15 @@ def _compile_graph(graph, example_inputs, platform: str | None = None, topology:
             except Exception as exc:
                 raise TpuCompileFailed(f"the TPU compile for {topology} failed: {type(exc).__name__}: {exc}") from exc
         compiled = jitted.lower(*_specs(example_inputs, device)).compile()
-    views = output_views(output_values(graph))
 
     def run(*args):
         arrays = [jax.device_put(mappings.t2j(a, use_dlpack=False), device) for a in args]
         results, _ENV.prng_key = compiled(jax.device_put(_ENV.prng_key, device), *arrays)
         # The NumPy view of a JAX array is read-only and shares its buffer.
         outputs = [None if out is None else mappings.j2t(out, use_dlpack=False).clone() for out in results]
-        pairs = enumerate(zip(outputs, views, strict=True))
+        for i, value in zip(updated, outputs[len(views) :], strict=True):
+            args[i].copy_(value)
+        pairs = enumerate(zip(outputs[: len(views)], views, strict=True))
         return [shared_view(outputs, i, view) if view else out for i, (out, view) in pairs]
 
     return make_boxed_func(run)
@@ -84,6 +89,21 @@ def _specs(inputs, device) -> list[jax.ShapeDtypeStruct]:
     key = jax.ShapeDtypeStruct(_ENV.prng_key.shape, _ENV.prng_key.dtype, sharding=sharding)
     shapes = [jax.ShapeDtypeStruct(tuple(t.shape), mappings.t2j_dtype(t.dtype), sharding=sharding) for t in inputs]
     return [key, *shapes]
+
+
+def _return_updates(graph) -> list[int]:
+    """Return the new values of updated inputs as further outputs of a graph and list the positions of those inputs."""
+    inputs = [node for node in graph.graph.nodes if node.op == "placeholder"]
+    updates = [
+        node for node in graph.graph.nodes if node.target is torch.ops.aten.copy_.default and node.args[0] in inputs
+    ]
+    output = next(node for node in reversed(graph.graph.nodes) if node.op == "output")
+    output.args = ((*output.args[0], *(node.args[1] for node in updates)),)
+    positions = [inputs.index(node.args[0]) for node in updates]
+    for node in updates:
+        node.replace_all_uses_with(node.args[1])
+        graph.graph.erase_node(node)
+    return positions
 
 
 def _place_in_jax(graph) -> None:
