@@ -327,17 +327,19 @@ def check_program(
                 }
             )
     # Only a difference needs the repeat that tells a nondeterministic program from a compiled one.
-    if findings and repeat_eager:
+    if any(f["kind"] == "mismatch" for f in findings) and repeat_eager:
         stage("uncompiled")
         again = run_program(program, device, seed=seed)
         if again.leaves is None or compare_runs(eager.leaves, again.leaves, None):
-            return Verdict("nondeterministic", device, seconds=time.perf_counter() - start)
+            findings = [f for f in findings if f["kind"] == "error"]
+            if not findings:
+                return Verdict("nondeterministic", device, seconds=time.perf_counter() - start)
     status = "ok"
     if any(f["kind"] == "mismatch" for f in findings):
         status = "mismatch"
     elif findings:
         status = "error"
-    elif compiled_parts and not any(parts["graphs"] for parts in compiled_parts.values()):
+    elif not any(parts["graphs"] for parts in compiled_parts.values()):
         status = "not-compiled"
     return Verdict(
         status,
