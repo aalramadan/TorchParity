@@ -32,14 +32,16 @@ classifiers = [
     "Topic :: Software Development :: Compilers",
     "Topic :: Software Development :: Testing",
 ]
-dependencies = ["torch>=2.14"]
+# PyTorch runs without NumPy but warns in every check.
+dependencies = ["numpy", "torch>=2.14"]
 
 [project.optional-dependencies]
 halide = ["halide>=22.1"]
 iree = ["iree-turbine>=3.9"]
 onnxruntime = ["onnxruntime>=1.32", "onnxscript>=0.7"]
 openvino = ["openvino>=2026.5"]
-torchax = ["torchax>=0.0.13", "jax>=0.12", "jax[tpu]>=0.12; sys_platform == 'linux'"]
+# The last release of torchax, 0.0.13, fails at import with PyTorch 2.13 and later. The daily builds work.
+torchax = ["torchax>=0.0.14.dev20261023", "jax>=0.12", "jax[tpu]>=0.12; sys_platform == 'linux'"]
 tvm = ["apache-tvm>=0.27"]
 
 [project.entry-points.torch_dynamo_backends]

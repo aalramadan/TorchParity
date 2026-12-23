@@ -2,23 +2,22 @@
 # --build-arg TORCH_INDEX=https://pypi.org/simple and run with --gpus all.
 FROM python:3.14-slim
 
-ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
-# The user of the image owns what it writes to /work. Give it the IDs of the host user with
-# --build-arg USER_ID="$(id -u)" --build-arg GROUP_ID="$(id -g)" when these are not 1000.
-ARG USER_ID=1000
-ARG GROUP_ID=1000
-
 # Inductor compiles its CPU code with g++.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends g++ \
     && rm -rf /var/lib/apt/lists/*
 
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir --index-url "${TORCH_INDEX}" "torch>=2.14"
 COPY . /opt/torchparity
 RUN pip install --no-cache-dir /opt/torchparity
 
+# The user of the image owns what it writes to /work. Give it the IDs of the host user with
+# --build-arg USER_ID="$(id -u)" --build-arg GROUP_ID="$(id -g)" when these are not 1000.
+ARG USER_ID=1000
+ARG GROUP_ID=1000
 RUN (getent group "${GROUP_ID}" || groupadd --gid "${GROUP_ID}" torchparity) \
-    && useradd --uid "${USER_ID}" --gid "${GROUP_ID}" --create-home torchparity \
+    && useradd --non-unique --uid "${USER_ID}" --gid "${GROUP_ID}" --create-home torchparity \
     && mkdir /work /cache \
     && chown "${USER_ID}:${GROUP_ID}" /work /cache
 
