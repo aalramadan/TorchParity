@@ -4,8 +4,14 @@ import torch
 from torchparity.compile_configs import CONFIGS, resolve_configs, sampled_configs
 
 
-def test_only_the_freezing_openvino_and_onnxruntime_configurations_run_without_grad():
-    assert [c.name for c in CONFIGS.values() if c.inference] == ["inductor-freezing", "openvino", "onnxruntime"]
+def test_only_freezing_and_the_compilers_for_deployment_run_without_grad():
+    assert [c.name for c in CONFIGS.values() if c.inference] == [
+        "inductor-freezing",
+        "openvino",
+        "onnxruntime",
+        "export",
+        "aotinductor",
+    ]
 
 
 @pytest.mark.parametrize("name", ["openvino", "onnxruntime"])
@@ -48,6 +54,51 @@ def test_onnxruntime_keeps_input_mutations_and_output_views():
     assert all(torch.allclose(a, b) for a, b in zip(expected, found, strict=True))
     assert torch.equal(eager_x, compiled_x)
     assert found[1]._base is compiled_x
+
+
+def test_export_runs_the_decomposed_program_and_keeps_input_mutations(monkeypatch):
+    exported = []
+    export = torch.export.export
+    monkeypatch.setattr(torch.export, "export", lambda *a, **k: exported.append(1) or export(*a, **k))
+
+    def fn(x):
+        total = torch.nn.functional.softmax(x, dim=1).sum(1)
+        x.add_(1)
+        return total, x * 2
+
+    x = torch.arange(6.0).reshape(3, 2)
+    with torch.no_grad():
+        eager_x, compiled_x = x.clone(), x.clone()
+        expected = fn(eager_x)
+        torch._dynamo.reset()
+        found = CONFIGS["export"].compile(fn)(compiled_x)
+
+    assert exported
+    assert all(torch.allclose(a, b) for a, b in zip(expected, found, strict=True))
+    assert torch.equal(eager_x, compiled_x)
+
+
+def test_aotinductor_runs_each_graph_from_a_compiled_package(monkeypatch):
+    packaged = []
+    package = torch._inductor.aoti_compile_and_package
+    monkeypatch.setattr(
+        torch._inductor, "aoti_compile_and_package", lambda *a, **k: packaged.append(1) or package(*a, **k)
+    )
+
+    def fn(x, y):
+        y.mul_(2)
+        return torch.relu(x @ y.T), (x.sin() + y).sum(0)
+
+    x, y = torch.randn(4, 3), torch.randn(4, 3)
+    with torch.no_grad():
+        eager_y, compiled_y = y.clone(), y.clone()
+        expected = fn(x, eager_y)
+        torch._dynamo.reset()
+        found = CONFIGS["aotinductor"].compile(fn)(x, compiled_y)
+
+    assert packaged
+    assert all(torch.allclose(a, b) for a, b in zip(expected, found, strict=True))
+    assert torch.equal(eager_y, compiled_y)
 
 
 def test_fuzzing_adds_compiled_autograd_to_a_small_share_of_programs():

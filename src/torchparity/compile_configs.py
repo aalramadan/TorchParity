@@ -8,6 +8,8 @@ from typing import Any
 import torch
 from torch._dynamo import compiled_autograd
 
+from torchparity.aotinductor_backend import aotinductor_backend
+from torchparity.export_backend import export_backend
 from torchparity.onnxruntime_backend import onnxruntime_backend
 
 
@@ -91,6 +93,8 @@ CONFIGS = {
             inference=True,
             own_random=True,
         ),
+        Config("export", backend=export_backend, dynamic=False, inference=True, own_random=True),
+        Config("aotinductor", backend=aotinductor_backend, dynamic=False, inference=True, own_random=True),
     )
 }
 
