@@ -11,7 +11,7 @@ import torch._dynamo
 import torch._inductor.config
 
 from torchparity.check_program import check_program
-from torchparity.compile_configs import resolve_configs, sampled_configs
+from torchparity.compile_configs import CONFIGS, resolve_configs, sampled_configs
 from torchparity.generators import generate
 from torchparity.program_loader import Program
 
@@ -91,7 +91,9 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
         if changed:
             restore_torch_settings(settings)
             changed = torch_settings() != settings
-        broken = result["verdict"]["status"] in ("generator-error", "environment") or _cuda_failed(result["verdict"])
+        verdict = result["verdict"]
+        broken = verdict["status"] in ("generator-error", "environment") or _cuda_failed(verdict)
+        broken = broken or _call_broke_the_process(verdict)
         result["recycle"] = broken or changed or _resident_mb() > MAX_RESIDENT_MB
         conn.send(result)
         if result["recycle"]:
@@ -107,6 +109,16 @@ def _environment_failure(verdict: dict) -> str | None:
 def _cuda_failed(verdict: dict) -> bool:
     errors = [verdict.get("eager_error") or ""] + [f.get("error") or "" for f in verdict.get("findings", [])]
     return any(marker in error for error in errors for marker in CUDA_FAILURES)
+
+
+def _call_broke_the_process(verdict: dict) -> bool:
+    """Return whether compiled code that a failed call leaves broken raised after it compiled."""
+    return any(
+        f["kind"] == "error"
+        and getattr(CONFIGS.get(f["config"]), "restart_after_failed_call", False)
+        and not (f.get("error") or "").startswith("BackendCompilerFailed")
+        for f in verdict.get("findings", [])
+    )
 
 
 def _resident_mb() -> float:
