@@ -285,3 +285,23 @@ def test_a_recheck_seed_sent_to_a_worker_without_a_result_counts_as_checked_agai
         campaign("tensor", tmp_path, 1, 1.0, ("cpu",))
     record = read_json(tmp_path / "run.json")
     assert record is not None and record["rechecked"] == [1]
+
+
+def test_a_campaign_continues_a_folder_that_check_out_also_wrote_to(tmp_path, monkeypatch):
+    pool = fake_pool([PRECISION])
+    pool.seeds = []
+    monkeypatch.setattr(fuzz, "WorkerPool", pool)
+    lines = [
+        {"family": "tensor", "seed": 0, "device": "cpu", "status": "ok"},
+        {"family": "check", "seed": "program-1a2b3c4d", "device": "cpu", "status": "mismatch"},
+        {"family": "tensor", "seed": 2, "device": "cpu", "status": "ok"},
+    ]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=2)
+    assert pool.seeds == [1, 3]
+
+
+def test_seeds_to_recheck_include_the_seeds_in_flight_below_the_first_saved_seed():
+    records = [{"seed": 3}, {"seed": 4}]
+    assert seeds_to_recheck(records, [0], []) == ([0, 1, 2], [])
+    assert seeds_to_recheck(records, [], []) == ([], [])

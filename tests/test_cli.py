@@ -14,7 +14,7 @@ from torchparity.findings import finding_folders
 from torchparity.found_bugs import FOUND_BUGS
 from torchparity.generators import generate
 from torchparity.preflight import PreflightFailed
-from torchparity.run_folder import RunBusy
+from torchparity.run_folder import RunBusy, lock_run
 from torchparity.triage import primary_target
 
 PROGRAM = "import torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    return T.randn(3)\n"
@@ -396,7 +396,7 @@ def test_check_reports_a_compile_error_that_the_machine_causes_with_exit_code_9_
     out = tmp_path / "run"
     assert main(["check", write(tmp_path, "program.py", PROGRAM), "--configs", "inductor", "--out", str(out)]) == 9
     assert "this machine lacks the header files of Python (Python.h)" in capsys.readouterr().err
-    assert not out.exists()
+    assert not (out / "results.jsonl").exists() and finding_folders(out) == []
 
 
 def test_check_keeps_a_compile_error_that_the_preflight_does_not_explain(tmp_path, monkeypatch):
@@ -522,3 +522,22 @@ def test_run_passes_its_reduction_minutes_to_the_reduction(tmp_path, monkeypatch
     monkeypatch.setattr(cli, "group_findings", lambda run: [])
     assert main(["run", "--out", str(tmp_path), "--devices", "cpu", "--reduce-minutes", "2"]) == 0
     assert seen == {"minutes": 2.0}
+
+
+def test_fuzz_refuses_a_folder_that_holds_a_run_of_another_family(tmp_path, calls, capsys):
+    (tmp_path / "run.json").write_text(json.dumps({"family": "tensor"}))
+    error = usage_error(["fuzz", "--family", "python", "--out", str(tmp_path), "--devices", "cpu"], capsys)
+    assert "holds a run of the tensor family" in error
+    assert calls == []
+
+
+def test_check_out_refuses_a_folder_that_fuzz_writes_to_before_it_checks(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "run"
+    monkeypatch.setattr(cli, "check_file", lambda *args: pytest.fail("checked a program for a busy folder"))
+    lock = lock_run(out, "fuzz")
+    try:
+        argv = ["check", write(tmp_path, "mismatch.py", MISMATCH), "--configs", "eager", "--out", str(out)]
+        assert "another torchparity command is writing to" in usage_error(argv, capsys)
+    finally:
+        lock.close()
+    assert not (out / "findings").exists()

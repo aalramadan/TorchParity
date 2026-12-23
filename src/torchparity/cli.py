@@ -24,7 +24,16 @@ from torchparity.preflight import (
     requested_devices,
     required_pairs,
 )
-from torchparity.run_folder import RunBusy, build_note, latest_records, lock_run, read_results
+from torchparity.run_folder import (
+    RUN_RECORD,
+    RunBusy,
+    build_note,
+    latest_records,
+    lock_run,
+    open_results,
+    read_json,
+    read_results,
+)
 from torchparity.validation import print_validation, validate
 from torchparity.worker_pool import WorkerPool
 
@@ -333,19 +342,15 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             parser.error(f"none of the configurations {', '.join(names)} runs on {args.device}")
         if not DEVICES[args.device]():
             parser.error(f"--device {args.device} is not available to PyTorch on this machine")
-        result = check_file(args.program, args.device, [c.name for c in configs], args.invalid_inputs, args.timeout)
-        verdict = result["verdict"]
-        if args.json:
-            print(json.dumps(verdict, indent=2))
-        else:
-            print_verdict(verdict)
-        problems = machine_problems(verdict)
-        if problems:
-            print("the machine, not the program, caused the errors:\n" + "\n".join(problems), file=sys.stderr)
-            return EXIT_CODES["environment"]
-        if args.out is not None:
-            save_check(args.out, result)
-        return EXIT_CODES.get(verdict["status"], 3)
+        try:
+            lock = lock_run(args.out, "check") if args.out is not None else None
+        except RunBusy as exc:
+            parser.error(str(exc))
+        try:
+            return check_command(args, [c.name for c in configs])
+        finally:
+            if lock is not None:
+                lock.close()
     if args.command == "program":
         if not family_devices(args.family, (args.device,)):
             parser.error(f"the {args.family} family runs only on {', '.join(FAMILY_DEVICES[args.family])}")
@@ -395,6 +400,9 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
 def campaign_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple:
     """Return the arguments of campaign from the options that fuzz and run share, or end with a usage error."""
     devices = checked_devices(parser, args.devices, args.family)
+    family = (read_json(args.out / RUN_RECORD) or {}).get("family", args.family)
+    if family != args.family:
+        parser.error(f"{args.out} holds a run of the {family} family; pick another --out, or --family {family}")
     configs = tuple(c for c in args.configs.split(",") if c)
     unknown = [c for c in configs if c not in CONFIGS]
     if unknown:
@@ -450,6 +458,23 @@ def program_problem(path: Path) -> str | None:
             "as examples/format_spec.py shows"
         )
     return None
+
+
+def check_command(args: argparse.Namespace, configs: list[str]) -> int:
+    """Check a program file, print its verdict, save a finding under --out, and return the exit code."""
+    result = check_file(args.program, args.device, configs, args.invalid_inputs, args.timeout)
+    verdict = result["verdict"]
+    if args.json:
+        print(json.dumps(verdict, indent=2))
+    else:
+        print_verdict(verdict)
+    problems = machine_problems(verdict)
+    if problems:
+        print("the machine, not the program, caused the errors:\n" + "\n".join(problems), file=sys.stderr)
+        return EXIT_CODES["environment"]
+    if args.out is not None:
+        save_check(args.out, result)
+    return EXIT_CODES.get(verdict["status"], 3)
 
 
 def machine_problems(verdict: dict) -> list[str]:
@@ -508,7 +533,7 @@ def save_check(out: Path, result: dict) -> None:
         "severity": "gross" if any(f.get("severity") == "gross" for f in verdict["findings"]) else "",
         "folder": str(folder.relative_to(out)),
     }
-    with (out / "results.jsonl").open("a") as results:
+    with open_results(out) as results:
         results.write(json.dumps(record) + "\n")
     print(f"saved {folder}; shrink it with: torchparity reduce {out}")
 

@@ -107,7 +107,8 @@ def seeds_to_recheck(records: list[dict], starts: list[int], rechecked: list[int
         return [], []
     # The machine failed these checks, for example by a lack of memory, and says nothing about their programs.
     failed = {r["seed"] for r in latest_records(records) if r.get("status") == ENVIRONMENT}
-    bounds = sorted(set(starts) | {min(seen)})
+    # Without a record of its campaigns, a run folder starts at its lowest saved seed.
+    bounds = sorted(set(starts)) or [min(seen)]
     missing = []
     for start, end in zip(bounds, [*bounds[1:], None], strict=True):
         inside = [s for s in seen if s >= start and (end is None or s < end)]
@@ -219,7 +220,8 @@ def _campaign(
 ) -> Counter:
     os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
     counts: Counter = Counter()
-    records = read_results(out)
+    # A folder may also hold the findings of check --out, whose seeds are names of program files.
+    records = [r for r in read_results(out) if r.get("family") == family and type(r.get("seed")) is int]
     record = read_json(out / RUN_RECORD) or {}
     campaigns = record.get("campaigns", [])
     if records:
