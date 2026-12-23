@@ -1,0 +1,24 @@
+{
+  "config": "eager",
+  "device": "cpu",
+  "kind": "crash:SIGSEGV",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": true,
+    "aot_eager": true,
+    "aot_eager_decomp_partition": true,
+    "inductor": true
+  },
+  "component": "Dynamo",
+  "other_device": null,
+  "builds": {
+    "nightly": {
+      "torch": "2.17.0.dev20261223+cu132",
+      "status": "crash",
+      "mismatch": true
+    }
+  },
+  "folder": "python-cpu-8804",
+  "duplicates": [],
+  "count": 1
+}

@@ -1,0 +1,19 @@
+{
+  "reproduced": true,
+  "config": "iree",
+  "device": "cpu",
+  "kind": "value",
+  "gross": true,
+  "section": "out",
+  "leaf": "float32",
+  "checks": 45,
+  "seconds": 19.8,
+  "lines": 13,
+  "difference": {
+    "path": "[0]['out'][0]",
+    "kind": "value",
+    "severity": "gross",
+    "detail": "1 of 32 elements differ beyond the rounding of float32; at (19,) uncompiled -32, compiled -31.4150372, float64 -31.9778339; error 0.563, allowed 0.107",
+    "dtype": "float32"
+  }
+}

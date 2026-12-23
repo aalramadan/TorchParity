@@ -1,0 +1,9 @@
+{
+  "status": "crash",
+  "family": "python",
+  "seed": 8804,
+  "device": "cpu",
+  "findings": [],
+  "eager_error": "worker exit code -11",
+  "stage": "eager"
+}

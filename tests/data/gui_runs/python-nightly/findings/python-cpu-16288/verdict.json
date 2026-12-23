@@ -1,0 +1,44 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "eager",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[4]['tags']",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled ('set', ('0', '3', '4', '8', 'Box(5)', 'Box(5)')), compiled ('set', ('0', '3', '4', '8', 'Box(5)'))"
+        }
+      ]
+    },
+    {
+      "config": "aot_eager",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[4]['tags']",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled ('set', ('0', '3', '4', '8', 'Box(5)', 'Box(5)')), compiled ('set', ('0', '3', '4', '8', 'Box(5)'))"
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.167,
+  "compiled": {
+    "eager": {
+      "graphs": 2,
+      "graph_breaks": 0
+    },
+    "aot_eager": {
+      "graphs": 2,
+      "graph_breaks": 0
+    }
+  }
+}

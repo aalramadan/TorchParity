@@ -1,0 +1,27 @@
+{"family": "python", "seed": 0, "device": "cpu", "status": "ok", "seconds": 0.308, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 2, "device": "cpu", "status": "ok", "seconds": 0.269, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 3, "device": "cpu", "status": "ok", "seconds": 0.333, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 4, "device": "cpu", "status": "ok", "seconds": 0.235, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 5, "device": "cpu", "status": "ok", "seconds": 0.229, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 6, "device": "cpu", "status": "ok", "seconds": 0.372, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 7, "device": "cpu", "status": "ok", "seconds": 0.104, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 8, "device": "cpu", "status": "ok", "seconds": 0.056, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 9, "device": "cpu", "status": "ok", "seconds": 0.153, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 10, "device": "cpu", "status": "ok", "seconds": 0.138, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 11, "device": "cpu", "status": "ok", "seconds": 0.116, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 12, "device": "cpu", "status": "ok", "seconds": 0.09, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 13, "device": "cpu", "status": "ok", "seconds": 0.072, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 14, "device": "cpu", "status": "ok", "seconds": 0.135, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 15, "device": "cpu", "status": "ok", "seconds": 0.154, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 16, "device": "cpu", "status": "ok", "seconds": 0.184, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 17, "device": "cpu", "status": "ok", "seconds": 0.205, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 18, "device": "cpu", "status": "ok", "seconds": 0.174, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 19, "device": "cpu", "status": "not-compiled", "seconds": 0.081, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 20, "device": "cpu", "status": "ok", "seconds": 0.222, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 21, "device": "cpu", "status": "not-compiled", "seconds": 0.09, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 22, "device": "cpu", "status": "ok", "seconds": 0.14, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 1, "device": "cpu", "status": "ok", "seconds": 4.616, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 24, "device": "cpu", "status": "ok", "seconds": 0.323, "configs": [], "severity": "", "folder": null}
+{"family": "python", "seed": 8804, "device": "cpu", "status": "crash", "seconds": null, "configs": [], "severity": "", "folder": "crashes/python-cpu-8804"}
+{"family": "python", "seed": 13581, "device": "cpu", "status": "mismatch", "seconds": 0.199, "configs": ["eager"], "severity": "gross", "folder": "findings/python-cpu-13581"}
+{"family": "python", "seed": 16288, "device": "cpu", "status": "mismatch", "seconds": 0.187, "configs": ["aot_eager", "eager"], "severity": "gross", "folder": "findings/python-cpu-16288"}

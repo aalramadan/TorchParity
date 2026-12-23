@@ -1,0 +1,38 @@
+[
+  {
+    "stage": "Dynamo",
+    "kind": "python",
+    "cause": "Tuple",
+    "config": "eager",
+    "count": 1,
+    "folders": [
+      "findings/python-cpu-16288"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Dynamo",
+    "kind": "crash:SIGSEGV",
+    "cause": "torchparity_program_2.py:__comprehension_torch_dynamo_resume_in_fn_at_6_at_7_5 < torchparity_program_2.py:torch_dynamo_resume_in_fn_at_6 < torchparity_program_2.py:fn",
+    "config": "eager",
+    "count": 1,
+    "folders": [
+      "crashes/python-cpu-8804"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Dynamo",
+    "kind": "type",
+    "cause": "min",
+    "config": "eager",
+    "count": 1,
+    "folders": [
+      "findings/python-cpu-13581"
+    ],
+    "bug": "max-int-float",
+    "title": "max and min of an int and a float return a float once the ints are dynamic"
+  }
+]

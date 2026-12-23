@@ -1,0 +1,19 @@
+{
+  "reproduced": true,
+  "config": "iree",
+  "device": "cpu",
+  "kind": "signed-zero",
+  "gross": false,
+  "section": "[0]",
+  "leaf": "",
+  "checks": 204,
+  "seconds": 93.4,
+  "lines": 37,
+  "difference": {
+    "path": "[0][0]",
+    "kind": "signed-zero",
+    "severity": "precision",
+    "detail": "2 of 24 zeros differ in sign; at (1, 7) uncompiled -0.0, compiled 0.0",
+    "dtype": "float32"
+  }
+}

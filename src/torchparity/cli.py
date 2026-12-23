@@ -16,6 +16,7 @@ from torchparity.findings import PER_GROUP, complete_reductions, group_findings,
 from torchparity.found_bugs import FOUND_BUGS, PRESENT, probe_states
 from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices, save_result
 from torchparity.generators import generate
+from torchparity.gui.gui_command import add_gui_parser, run_gui
 from torchparity.run_folder import RunBusy, build_note, latest_records, lock_run, read_results
 from torchparity.validation import print_validation, validate
 from torchparity.worker_pool import WorkerPool
@@ -142,8 +143,11 @@ def main(argv: list[str] | None = None) -> int:
     tri.add_argument("--workers", type=int, default=4)
     tri.add_argument("--build", action="append", default=[], help=BUILD_HELP)
     tri.add_argument("--devices", help="the devices to rerun a finding on, such as cpu or cpu,cuda; default: both")
+    add_gui_parser(sub)
 
     args = parser.parse_args(argv)
+    if args.command == "gui":
+        return run_gui(parser, args)
     if args.command in RUN_COMMANDS and not (args.run / "results.jsonl").is_file():
         parser.error(f"{args.run} is not a run folder with results.jsonl")
     if args.command in RUN_COMMANDS:

@@ -1,0 +1,18 @@
+{
+  "reproduced": true,
+  "config": "iree",
+  "device": "cpu",
+  "kind": "type",
+  "gross": true,
+  "section": "probe",
+  "leaf": "int/NoneType",
+  "checks": 265,
+  "seconds": 235.8,
+  "lines": 61,
+  "difference": {
+    "path": "[2]['probe']['storage'][1]",
+    "kind": "type",
+    "severity": "gross",
+    "detail": "uncompiled int 0, compiled NoneType None"
+  }
+}

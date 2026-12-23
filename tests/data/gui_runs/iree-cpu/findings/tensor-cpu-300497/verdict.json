@@ -1,0 +1,28 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "iree",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[0]['out'][1]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "1 of 32 elements differ beyond the rounding of float32; at (19,) uncompiled -32, compiled -31.4150372, float64 -31.9778339; error 0.563, allowed 0.107",
+          "dtype": "float32"
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.965,
+  "compiled": {
+    "iree": {
+      "graphs": 2,
+      "graph_breaks": 0
+    }
+  }
+}
