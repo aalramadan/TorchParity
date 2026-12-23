@@ -90,6 +90,20 @@ def test_an_output_that_views_another_output_shares_its_storage():
     assert all(got.stride() == want.stride() and torch.equal(got, want) for got, want in zip(found, fn(a), strict=True))
 
 
+def test_a_part_of_an_input_that_requires_grad_stays_a_view_of_that_input():
+    torch._dynamo.reset()
+    fn = torch.compile(lambda x: x.split(2, -1)[-1], backend=torchax_backend.torchax_backend, dynamic=False)
+    for x in (torch.zeros(3, 4), torch.zeros(5, 4)[2:]):
+        x.requires_grad_()
+        part = fn(x)
+        part.sum().backward()
+        with torch.no_grad():
+            part.detach().add_(1)
+
+        assert torch.equal(x.detach(), torch.tensor([0.0, 0.0, 1.0, 1.0]).expand(3, 4))
+        assert torch.equal(x.grad, torch.tensor([0.0, 0.0, 1.0, 1.0]).expand(3, 4))
+
+
 def test_outputs_own_writable_memory():
     found = compiled(lambda x: x.exp(), torch.zeros(4))
     found.add_(1)

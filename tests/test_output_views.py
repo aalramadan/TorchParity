@@ -1,6 +1,6 @@
 import torch
 
-from torchparity.output_views import output_views, shared_view
+from torchparity.output_views import input_views, output_views, shared_view, view_of_input
 
 
 def test_a_view_from_the_start_of_a_later_output_belongs_to_that_output():
@@ -16,7 +16,27 @@ def test_a_view_from_the_start_of_a_later_output_belongs_to_that_output():
     assert torch.equal(restored, first)
 
 
-def test_an_output_with_other_values_than_its_view_stays_a_copy():
+def test_an_output_with_other_values_or_another_dtype_than_its_view_stays_a_copy():
     base = torch.arange(4.0)
-    wrong = base[:2] + 1
-    assert shared_view([wrong, base], 0, (1, [2], [1], 0)) is wrong
+    for wrong in (base[:2] + 1, base[:2].double()):
+        assert shared_view([wrong, base], 0, (1, [2], [1], 0)) is wrong
+
+
+def test_an_output_that_views_an_input_is_placed_from_the_start_of_that_input():
+    traced = torch.arange(12.0).reshape(3, 4)[1:]
+    part = traced.t()[2:]
+
+    views = input_views([part, part + 1, traced], [torch.ones(2), traced])
+
+    assert views == [(1, [2, 2], [1, 4], 2), None, (1, [2, 4], [4, 1], 0)]
+    called = torch.arange(20.0).reshape(5, 4)[3:]
+    restored = view_of_input([torch.ones(2), called], called.t()[2:].clone(), views[0])
+    assert restored.untyped_storage().data_ptr() == called.untyped_storage().data_ptr()
+    assert torch.equal(restored, called.t()[2:])
+
+
+def test_an_input_that_a_graph_returns_as_it_is_stays_the_same_tensor():
+    x = torch.arange(4.0)
+    assert view_of_input([x], x.clone(), (0, [4], [1], 0)) is x
+    wrong = x + 1
+    assert view_of_input([x], wrong, (0, [4], [1], 0)) is wrong

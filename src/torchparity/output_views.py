@@ -42,7 +42,37 @@ def shared_view(outputs: list[torch.Tensor], i: int, view: tuple[int, list[int],
     base = outputs[owner]
     if base.numel() != base.untyped_storage().nbytes() // base.element_size() or not base.is_contiguous():
         return out
-    shared = base.as_strided(size, stride, offset)
+    return _view_or_copy(base.as_strided(size, stride, offset), out)
+
+
+def input_views(values: list, inputs: list) -> list[tuple[int, list[int], list[int], int] | None]:
+    """Return, for each output that views an input, that input and the size, stride, and offset from its start.
+
+    AOTAutograd leaves some of these views, such as a part of a split with a gradient, to the compiled graph.
+    """
+    tensors = [(i, t) for i, t in enumerate(inputs) if isinstance(t, torch.Tensor) and _static(t)]
+    owners = {t.untyped_storage()._cdata: (i, t.storage_offset(), t.dtype) for i, t in reversed(tensors)}
+    views: list[tuple[int, list[int], list[int], int] | None] = []
+    for value in values:
+        static = isinstance(value, torch.Tensor) and _static(value)
+        owner, start, dtype = owners.get(value.untyped_storage()._cdata, (None, 0, None)) if static else (None, 0, None)
+        if owner is None or value.dtype != dtype:
+            views.append(None)
+        else:
+            views.append((owner, list(value.shape), list(value.stride()), value.storage_offset() - start))
+    return views
+
+
+def view_of_input(args, out: torch.Tensor, view: tuple[int, list[int], list[int], int]) -> torch.Tensor:
+    """Return an output as a view of the input that holds its storage, where the two hold the same values."""
+    owner, size, stride, offset = view
+    arg = args[owner]
+    if offset == 0 and size == list(arg.shape) and stride == list(arg.stride()):
+        return _view_or_copy(arg, out)
+    return _view_or_copy(arg.as_strided(size, stride, arg.storage_offset() + offset), out)
+
+
+def _view_or_copy(shared: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
     # A compiled view of other values is a difference of values, which a copy keeps visible.
-    same = shared.shape == out.shape and bool(((shared == out) | (shared.isnan() & out.isnan())).all())
-    return shared if same else out
+    alike = shared.shape == out.shape and shared.dtype == out.dtype
+    return shared if alike and bool(((shared == out) | (shared.isnan() & out.isnan())).all()) else out

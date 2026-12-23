@@ -9,7 +9,7 @@ from jax.sharding import SingleDeviceSharding
 from torch._dynamo.backends.common import aot_autograd
 from torch._subclasses.fake_tensor import unset_fake_temporarily
 
-from torchparity.output_views import output_values, output_views, shared_view
+from torchparity.output_views import input_views, output_values, output_views, shared_view, view_of_input
 
 try:
     import torchax
@@ -51,7 +51,9 @@ def torchax_backend(graph, example_inputs, options: dict | None = None):
 def _compile_graph(graph, example_inputs, platform: str | None = None, topology: str | None = None):
     """Compile an ATen graph with jax.jit for one JAX device and return a function that runs it on torch tensors."""
     device = jax.devices("cpu" if topology else platform)[0]
-    views = output_views(output_values(graph))
+    values = output_values(graph)
+    of_outputs = output_views(values)
+    of_inputs = input_views(values, [n.meta.get("val") for n in graph.graph.nodes if n.op == "placeholder"])
     updated = _return_updates(graph)
     jitted = jax.jit(partial(_run_graph, graph))
     # The fake tensors of Dynamo would stand in for the tensor constants of the graph.
@@ -69,10 +71,15 @@ def _compile_graph(graph, example_inputs, platform: str | None = None, topology:
         results, _ENV.prng_key = compiled(jax.device_put(_ENV.prng_key, device), *arrays)
         # The NumPy view of a JAX array is read-only and shares its buffer.
         outputs = [None if out is None else mappings.j2t(out, use_dlpack=False).clone() for out in results]
-        for i, value in zip(updated, outputs[len(views) :], strict=True):
+        for i, value in zip(updated, outputs[len(values) :], strict=True):
             args[i].copy_(value)
-        pairs = enumerate(zip(outputs[: len(views)], views, strict=True))
-        return [shared_view(outputs, i, view) if view else out for i, (out, view) in pairs]
+        returned = outputs[: len(values)]
+        for i, (of_input, of_output) in enumerate(zip(of_inputs, of_outputs, strict=True)):
+            if of_input:
+                returned[i] = view_of_input(args, outputs[i], of_input)
+            elif of_output:
+                returned[i] = shared_view(outputs, i, of_output)
+        return returned
 
     return make_boxed_func(run)
 
