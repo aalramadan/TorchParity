@@ -9,7 +9,7 @@ from torchparity.child_check import check_in_child
 from torchparity.crash_findings import crash_record, crash_target
 from torchparity.finding_causes import cause_key
 from torchparity.found_bugs import matching_bug
-from torchparity.fuzz import FINDING_FOLDERS
+from torchparity.fuzz import FINDING_FOLDERS, counted
 from torchparity.reduce import CRASH, Reducer, Target, matching_difference
 from torchparity.repro_script import render_repro
 from torchparity.run_folder import read_json, write_json, write_text
@@ -152,7 +152,7 @@ def reduce_run(
     chosen, skipped = reduce_plan(run, limit, per_group)
     count = max(1, min(workers, len(chosen)))
     budget = "every finding" if per_group is None else f"at most {per_group} findings of each group"
-    print(f"reducing {len(chosen)} findings with {count} workers, {budget}", flush=True)
+    print(f"reducing {counted(len(chosen), 'finding')} with {counted(count, 'worker')}, {budget}", flush=True)
     pools: Queue = Queue()
     for i in range(count):
         pools.put(WorkerPool(1, run / "reduce-workers" / str(i), timeout, recycle=400))
@@ -184,14 +184,17 @@ def reduce_run(
         if left:
             print(
                 f"stopped at the limit of {minutes:g} minutes; torchparity reduce {run} reduces the "
-                f"{_count(left, 'finding')} left",
+                f"{counted(left, 'finding')} left",
                 flush=True,
             )
     for folder in skipped:
         write_json(folder / "reduced.json", {"reproduced": False, "reason": SAME_GROUP})
     if skipped:
         names = ", ".join(f.name for f in skipped[:8]) + (f" and {len(skipped) - 8} more" if len(skipped) > 8 else "")
-        print(f"left {len(skipped)} findings of the same groups unreduced ({names}); --all reduces them", flush=True)
+        print(
+            f"left {counted(len(skipped), 'finding')} of the same groups unreduced ({names}); --all reduces them",
+            flush=True,
+        )
     return done
 
 
@@ -284,10 +287,6 @@ def complete_reductions(run: Path, workers: int = 2) -> int:
             record["cause"] = result.get("cause")
         write_json(folder / "reduced.json", record)
     return len(pending)
-
-
-def _count(number: int, noun: str) -> str:
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 def checks_in_children(items: list[dict], workers: int, python_path: str = "") -> list[dict]:

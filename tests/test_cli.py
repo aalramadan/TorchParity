@@ -355,7 +355,7 @@ def test_run_fuzzes_reduces_and_groups_then_names_the_report_command_of_each_new
     assert main(["run", "--family", "python", "--out", str(tmp_path), "--minutes", "1", "--devices", "cpu"]) == 0
     assert [name for name, _ in calls] == ["campaign", "reduce", "complete"]
     lines = capsys.readouterr().out.splitlines()
-    assert lines[-3] == "1 new groups; each command below writes the report of one:"
+    assert lines[-3] == "1 new group; each command below writes the report of one:"
     assert lines[-1].strip() == f"torchparity report {tmp_path / 'findings/p-1'}"
 
 
@@ -572,3 +572,14 @@ def test_validate_exits_with_1_when_it_flags_a_program_of_a_fixed_issue(flagged,
     row = {"issue": 185382, "title": "t", "status": "ok", "flagged": flagged}
     monkeypatch.setattr(cli, "validate", lambda issues=None: {"torch": "2.16.0", "rows": [row]})
     assert main(["validate", "--issue", "185382"]) == code
+
+
+def test_groups_counts_one_group_in_the_singular(tmp_path, monkeypatch, capsys):
+    group = {"stage": "Inductor", "kind": "value", "cause": "sin", "count": 1, "folders": ["findings/a"]}
+    monkeypatch.setattr(cli, "complete_reductions", lambda run: 0)
+    monkeypatch.setattr(
+        cli, "group_findings", lambda run: [{**group, "bug": "b", "title": "t"}, {**group, "bug": None}]
+    )
+    (tmp_path / "results.jsonl").write_text("")
+    assert main(["groups", str(tmp_path)]) == 0
+    assert "1 group of bugs found before, 1 new" in capsys.readouterr().out

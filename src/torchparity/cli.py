@@ -14,7 +14,7 @@ from torchparity.compile_configs import CONFIGS, resolve_configs
 from torchparity.finding_report import SCRIPT, write_report
 from torchparity.findings import PER_GROUP, complete_reductions, group_findings, reduce_run, triage_groups
 from torchparity.found_bugs import FOUND_BUGS, PRESENT, probe_states
-from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices, save_result
+from torchparity.fuzz import FAMILY_DEVICES, campaign, counted, family_devices, save_result
 from torchparity.generators import FAMILIES, generate
 from torchparity.preflight import (
     DEVICES,
@@ -557,10 +557,6 @@ def save_check(out: Path, result: dict) -> None:
     print(f"saved {folder}; shrink it with: torchparity reduce {out}")
 
 
-def _count(number: int, noun: str) -> str:
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
-
-
 def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     """Fuzz, reduce, group, and triage with other builds, then name the command that writes each new report."""
     arguments = campaign_arguments(parser, args)
@@ -580,7 +576,7 @@ def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if not new:
         print(f"no new group in {args.out}; torchparity groups {args.out} lists the groups of bugs found before")
         return 0
-    print(f"{len(new)} new groups; each command below writes the report of one:")
+    print(f"{len(new)} new {'group' if len(new) == 1 else 'groups'}; each command below writes the report of one:")
     for g in new:
         print(f"  {g['count']:3d}  {g['stage']} {g['kind']} {g['cause'] or '-'}")
         print(f"       torchparity report {args.out / g['folders'][0]}" + "".join(f" --build {b}" for b in args.build))
@@ -615,7 +611,7 @@ def print_verdict(verdict: dict) -> None:
         print("  the program draws random numbers; Inductor runs with fallback_random, other configurations skip")
     for name, parts in verdict.get("compiled", {}).items():
         graphs, breaks = parts["graphs"], parts["graph_breaks"]
-        print(f"  {name:<12} compiled {_count(graphs, 'graph')} with {_count(breaks, 'graph break')}")
+        print(f"  {name:<12} compiled {counted(graphs, 'graph')} with {counted(breaks, 'graph break')}")
     for finding in verdict["findings"]:
         if finding["kind"] == "error":
             print(f"  {finding['config']:<12} error  {finding['error']}")
@@ -638,7 +634,7 @@ def print_groups(run: Path) -> int:
     if not found:
         print(f"no reduced finding yet; next: torchparity reduce {run}")
         return 0
-    print(f"{len(known)} groups of bugs found before, {len(found) - len(known)} new")
+    print(f"{counted(len(known), 'group')} of bugs found before, {len(found) - len(known)} new")
     first = next((g for g in found if not g["bug"]), found[0])
     print(f"next: torchparity triage {run}, or torchparity report {run / first['folders'][0]}")
     return 0

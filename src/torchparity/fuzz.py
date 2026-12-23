@@ -40,6 +40,11 @@ FINDING_FOLDERS = ("findings", "errors", "crashes")
 ENVIRONMENT = "environment"
 
 
+def counted(number: int, noun: str) -> str:
+    """Return a number with its noun, in the plural unless the number is 1."""
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
 def finding_folder(out: Path, result: dict) -> Path:
     """Return the folder that keeps the program and verdict of a result."""
     status = result["verdict"]["status"]
@@ -190,7 +195,7 @@ def templates_to_switch(family: str, record: dict, build: dict, all_templates: b
     if same_build(saved.get("build", {}), build):
         states = saved.get("states", {})
     else:
-        print(f"probing {len(bugs)} bugs found before on PyTorch {build.get('torch')}", flush=True)
+        print(f"probing {counted(len(bugs), 'bug')} found before on PyTorch {build.get('torch')}", flush=True)
         _, states = probe_states(bugs)
         record["found_bugs"] = {"build": build, "states": states}
     gone = [bug.id for bug in bugs if states.get(bug.id) == GONE]
@@ -199,7 +204,7 @@ def templates_to_switch(family: str, record: dict, build: dict, all_templates: b
         print(f"switched on the templates of {', '.join(gone)}: this build no longer shows these bugs", flush=True)
     if kept:
         print(
-            f"left out the templates of {len(kept)} bugs that this build still shows ({', '.join(kept)}); "
+            f"left out the templates of {counted(len(kept), 'bug')} that this build still shows ({', '.join(kept)}); "
             "--all-templates switches them on",
             flush=True,
         )
@@ -230,9 +235,12 @@ def _campaign(
         print(f"{out / 'results.jsonl'} holds seeds up to {highest}; continuing at seed {first_seed}", flush=True)
     recheck, given_up = seeds_to_recheck(records, [c["first_seed"] for c in campaigns], record.get("rechecked", []))
     if recheck:
-        print(f"checking again {len(recheck)} seeds that a stopped run left without a result", flush=True)
+        print(f"checking again {counted(len(recheck), 'seed')} that a stopped run left without a result", flush=True)
     if given_up:
-        print(f"left out {len(given_up)} seeds that stopped twice without a result: {given_up[:10]}", flush=True)
+        print(
+            f"left out {counted(len(given_up), 'seed')} that stopped twice without a result: {given_up[:10]}",
+            flush=True,
+        )
     build = build_of()
     if record.get("build") and not same_build(record["build"], build):
         print(

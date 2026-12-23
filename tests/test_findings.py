@@ -194,7 +194,9 @@ def test_reduce_run_marks_findings_beyond_the_group_budget_and_all_reduces_them(
         add_finding(tmp_path, name, SIN)
     assert len(reduce_run(tmp_path, workers=2)) == 2
     assert json.loads((tmp_path / "findings" / "c" / "reduced.json").read_text())["reason"] == SAME_GROUP
-    assert "left 1 findings of the same groups unreduced (c); --all reduces them" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "reducing 2 findings with 2 workers" in out
+    assert "left 1 finding of the same groups unreduced (c); --all reduces them" in out
     assert [d["folder"] for d in reduce_run(tmp_path, workers=2, per_group=None)] == ["c"]
 
 
@@ -232,3 +234,11 @@ def test_reduce_run_stops_at_its_time_limit_and_leaves_the_findings_it_did_not_s
     assert (first / "reduced.py").exists() and not (second / "reduced.json").exists()
     out = capsys.readouterr().out
     assert f"stopped at the limit of 0.1 minutes; torchparity reduce {tmp_path} reduces the 1 finding left" in out
+
+
+def test_reduce_run_counts_one_finding_and_one_worker_in_the_singular(tmp_path, monkeypatch, capsys):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    add_finding(tmp_path, "a", SIN)
+    reduce_run(tmp_path, workers=1)
+    assert "reducing 1 finding with 1 worker, " in capsys.readouterr().out

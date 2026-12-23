@@ -305,3 +305,16 @@ def test_seeds_to_recheck_include_the_seeds_in_flight_below_the_first_saved_seed
     records = [{"seed": 3}, {"seed": 4}]
     assert seeds_to_recheck(records, [0], []) == ([0, 1, 2], [])
     assert seeds_to_recheck(records, [], []) == ([], [])
+
+
+def test_campaign_counts_one_bug_and_one_seed_in_the_singular(tmp_path, monkeypatch, capsys):
+    bug = next(b for b in FOUND_BUGS if b.family == "python")
+    monkeypatch.setattr(fuzz, "FOUND_BUGS", [bug])
+    monkeypatch.setattr(fuzz, "probe_states", lambda bugs, python_path="", workers=2: (BUILD, {bug.id: "present"}))
+    monkeypatch.setattr(fuzz, "WorkerPool", fake_pool([PRECISION]))
+    lines = [json.dumps({"family": "python", "seed": s, "device": "cpu", "status": "ok"}) for s in (0, 2)]
+    (tmp_path / "results.jsonl").write_text("\n".join(lines) + "\n")
+    campaign("python", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
+    out = capsys.readouterr().out
+    assert "probing 1 bug found before" in out and "left out the templates of 1 bug that" in out
+    assert "checking again 1 seed that a stopped run left without a result" in out
