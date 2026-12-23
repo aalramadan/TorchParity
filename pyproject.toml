@@ -4,13 +4,34 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torchparity"
-version = "0.2.0"
+version = "0.3.0.dev0"
 description = "Finds the PyTorch programs whose results change under torch.compile"
-readme = "README.md"
+readme = { file = "README.md", content-type = "text/markdown" }
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Ali Al-Ramadan" }]
 requires-python = ">=3.11"
+keywords = [
+    "pytorch", "torch.compile", "inductor", "compiler-testing", "differential-testing",
+    "fuzzing", "correctness",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Compilers",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = ["torch>=2.14"]
 
 [project.optional-dependencies]
@@ -21,7 +42,9 @@ openvino = ["openvino>=2026.5"]
 tvm = ["apache-tvm>=0.27"]
 
 [project.urls]
+Homepage = "https://github.com/aalramadan/TorchParity"
 Repository = "https://github.com/aalramadan/TorchParity"
+Issues = "https://github.com/aalramadan/TorchParity/issues"
 
 [project.scripts]
 torchparity = "torchparity.cli:main"
