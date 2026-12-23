@@ -11,6 +11,7 @@ from typing import Any, Protocol
 import torch
 
 from torchparity.tensor_inputs import TensorFactory
+from torchparity.value_paths import normalize_repr
 
 KEEP_NAMES = {"fn", "inputs", "scenario", "make_data", "build", "Model", "GRAD", "CALLS", "PROBE"}
 DRAWS = ("randn", "rand", "randint", "special", "mask", "perm")
@@ -42,8 +43,7 @@ class Target:
 
 def error_key(message: str) -> str:
     """Return the part of a compile error that identifies it across programs."""
-    text = re.sub(r"\(at ([^):]*)(:\d+)?\)", r"(at \1)", message)
-    text = re.sub(r"torchparity_program_\d+", "program", text)
+    text = re.sub(r"\(at ([^):]*)(:\d+)?\)", r"(at \1)", normalize_repr(message))
     return re.sub(r"\d+", "N", text).strip()[:120]
 
 

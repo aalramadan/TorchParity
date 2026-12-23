@@ -204,6 +204,11 @@ def test_literal_inputs_keep_the_shape_of_empty_inputs():
     assert shapes == [((0, 3), torch.float32), ((2, 0, 3), torch.float64)]
 
 
+def test_error_key_is_the_same_for_errors_that_differ_only_in_an_object_address():
+    first = "PassError: cannot fold <onnx_ir.Value object at 0x7cc4a8b2bd80> (at _pass.py:12)"
+    assert error_key(first) == error_key(first.replace("0x7cc4a8b2bd80", "0x7f3e01dd9a40"))
+
+
 def test_error_key_keeps_the_file_of_the_error_location():
     first = "BackendCompilerFailed: backend='inductor' raised: (at graph.py:1113)"
     assert error_key(first) == error_key(first.replace("1113", "1200"))
