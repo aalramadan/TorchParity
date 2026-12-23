@@ -58,26 +58,29 @@ def test_onnxruntime_keeps_input_mutations_and_output_views():
     assert found[1]._base is compiled_x
 
 
-def test_export_runs_the_decomposed_program_and_keeps_input_mutations(monkeypatch):
+def test_export_runs_the_decomposed_program_and_keeps_mutations_views_and_detached_inputs(monkeypatch):
     exported = []
     export = torch.export.export
     monkeypatch.setattr(torch.export, "export", lambda *a, **k: exported.append(1) or export(*a, **k))
 
-    def fn(x):
+    def fn(x, w):
         total = torch.nn.functional.softmax(x, dim=1).sum(1)
         x.add_(1)
-        return total, x * 2
+        return total, x * 2, x.t(), w.detach()
 
     x = torch.arange(6.0).reshape(3, 2)
+    w = torch.randn(3, requires_grad=True)
     with torch.no_grad():
         eager_x, compiled_x = x.clone(), x.clone()
-        expected = fn(eager_x)
+        expected = fn(eager_x, w)
         torch._dynamo.reset()
-        found = CONFIGS["export"].compile(fn)(compiled_x)
+        found = CONFIGS["export"].compile(fn)(compiled_x, w)
 
     assert exported
     assert all(torch.allclose(a, b) for a, b in zip(expected, found, strict=True))
     assert torch.equal(eager_x, compiled_x)
+    assert found[2]._base is compiled_x
+    assert not found[3].requires_grad
 
 
 def test_aotinductor_runs_each_graph_from_a_compiled_package(monkeypatch):
@@ -101,6 +104,19 @@ def test_aotinductor_runs_each_graph_from_a_compiled_package(monkeypatch):
     assert packaged
     assert all(torch.allclose(a, b) for a, b in zip(expected, found, strict=True))
     assert torch.equal(eager_y, compiled_y)
+
+
+def test_aotinductor_compiles_a_graph_that_creates_a_tensor_constant():
+    def fn(values, indices):
+        return values.index_put((indices,), torch.tensor(3, dtype=values.dtype), accumulate=True)
+
+    values, indices = torch.randn(1), torch.tensor([0])
+    with torch.no_grad():
+        expected = fn(values, indices)
+        torch._dynamo.reset()
+        found = CONFIGS["aotinductor"].compile(fn)(values, indices)
+
+    assert torch.allclose(expected, found)
 
 
 @pytest.mark.parametrize(("name", "package"), [("tvm", "tvm"), ("iree", "iree.turbine")])
