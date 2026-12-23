@@ -684,8 +684,11 @@ def print_summary(run: Path) -> int:
         print("most common errors of the uncompiled run:")
         for text, count in errors.most_common(5):
             print(f"  {count:5d}  {text}")
-    if any(r.get("folder") for r in records):
+    folders = [run / r["folder"] for r in records if r.get("folder")]
+    if any(not (folder / "reduced.json").exists() for folder in folders):
         print(f"next: torchparity reduce {run}")
+    elif folders:
+        print(f"next: torchparity groups {run}")
     return 0
 
 

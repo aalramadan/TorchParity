@@ -583,3 +583,16 @@ def test_groups_counts_one_group_in_the_singular(tmp_path, monkeypatch, capsys):
     (tmp_path / "results.jsonl").write_text("")
     assert main(["groups", str(tmp_path)]) == 0
     assert "1 group of bugs found before, 1 new" in capsys.readouterr().out
+
+
+def test_summary_names_reduce_while_a_finding_lacks_its_reduction_and_groups_after(tmp_path, capsys):
+    record = {"family": "tensor", "seed": 1, "device": "cpu", "status": "mismatch", "folder": "findings/tensor-cpu-1"}
+    (tmp_path / "results.jsonl").write_text(json.dumps(record) + "\n")
+    folder = tmp_path / "findings" / "tensor-cpu-1"
+    folder.mkdir(parents=True)
+    (folder / "verdict.json").write_text(json.dumps({"status": "mismatch", "device": "cpu", "findings": []}))
+    assert main(["summary", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == f"next: torchparity reduce {tmp_path}"
+    (folder / "reduced.json").write_text(json.dumps({"reproduced": True}))
+    assert main(["summary", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == f"next: torchparity groups {tmp_path}"
