@@ -6,6 +6,7 @@ import pytest
 import torch
 
 import torchparity.cli as cli
+import torchparity.fuzz as fuzz
 from torchparity import preflight
 from torchparity.cli import main
 from torchparity.findings import finding_folders
@@ -417,3 +418,26 @@ def test_check_out_keeps_two_different_programs_of_the_same_file_name_apart(tmp_
     assert [r["folder"] for r in map(json.loads, (out / "results.jsonl").read_text().splitlines())] == [
         str(f.relative_to(out)) for f in folders
     ]
+
+
+def test_ctrl_c_during_the_fuzz_phase_of_run_stops_run_with_exit_code_130(tmp_path, calls, monkeypatch, capsys):
+    class InterruptedPool:
+        pending = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, jobs, on_result, until=None):
+            raise KeyboardInterrupt
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "campaign", fuzz.campaign)
+    monkeypatch.setattr(fuzz, "WorkerPool", InterruptedPool)
+    monkeypatch.setattr(fuzz, "build_of", lambda python_path="": {"torch": "2.16.0"})
+    monkeypatch.setattr(fuzz, "probe_states", lambda bugs, python_path="", workers=2: ({}, {}))
+    monkeypatch.setattr(fuzz, "failed_pairs", lambda keys: {})
+    assert main(["run", "--family", "python", "--out", str(tmp_path), "--devices", "cpu"]) == 130
+    assert calls == []
+    assert "run the same command to continue" in capsys.readouterr().out

@@ -325,9 +325,10 @@ def _campaign(
             write_json(out / RUN_RECORD, record)
     totals = ", ".join(f"{k} {v}" for k, v in counts.most_common())
     if interrupted:
-        print(f"interrupted after {sum(counts.values())} programs: {totals}; run the same command to continue")
-    else:
-        print(f"done {sum(counts.values())} programs: {totals}", flush=True)
+        print(f"interrupted after {sum(counts.values())} programs: {totals}", flush=True)
+        print(closing_line(out), flush=True)
+        raise KeyboardInterrupt
+    print(f"done {sum(counts.values())} programs: {totals}", flush=True)
     print(closing_line(out), flush=True)
     return counts
 

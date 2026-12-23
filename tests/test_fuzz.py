@@ -131,12 +131,12 @@ def test_campaign_refuses_a_folder_that_another_command_writes_to(tmp_path, monk
     campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
 
 
-def test_interrupted_campaign_prints_its_totals_and_how_to_continue(tmp_path, monkeypatch, capsys):
+def test_interrupted_campaign_prints_its_totals_and_passes_the_interruption_on(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(fuzz, "WorkerPool", fake_pool([PRECISION], interrupt_after=2))
-    counts = campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=5)
-    out = capsys.readouterr().out
-    assert sum(counts.values()) == 2
-    assert "interrupted after 2 programs" in out and "run the same command to continue" in out
+    with pytest.raises(KeyboardInterrupt):
+        campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=5)
+    assert "interrupted after 2 programs: mismatch 2" in capsys.readouterr().out
+    assert len(records(tmp_path)) == 2
 
 
 def test_campaign_records_the_pytorch_build_and_ends_with_the_next_command(tmp_path, monkeypatch, capsys):
@@ -281,6 +281,7 @@ def test_a_recheck_seed_sent_to_a_worker_without_a_result_counts_as_checked_agai
 
     stopped_run(tmp_path)
     monkeypatch.setattr(fuzz, "WorkerPool", InterruptedPool)
-    campaign("tensor", tmp_path, 1, 1.0, ("cpu",))
+    with pytest.raises(KeyboardInterrupt):
+        campaign("tensor", tmp_path, 1, 1.0, ("cpu",))
     record = read_json(tmp_path / "run.json")
     assert record is not None and record["rechecked"] == [1]
