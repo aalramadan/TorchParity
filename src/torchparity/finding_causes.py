@@ -2,7 +2,10 @@ import ast
 import re
 
 from torchparity.reduce import CRASH, Target, error_key
+from torchparity.value_paths import normalize_repr
 
+# The frame of CallsInContext, which wraps the program in every run, the uncompiled one included.
+CALL_WRAPPER = "float64_reference.py:__call__"
 STAGES = (
     ("eager", "Dynamo"),
     ("aot_eager", "AOTAutograd"),
@@ -226,7 +229,8 @@ def cause_key(verdict: dict, target: Target, record: dict, source: str) -> tuple
     compile error, or the innermost frames of a crash.
     """
     if target.kind.startswith(CRASH):
-        return (stage_of(target.config), target.kind, " < ".join(record.get("frames", [])[:3]))
+        frames = [normalize_repr(frame) for frame in record.get("frames", []) if frame != CALL_WRAPPER]
+        return (stage_of(target.config), target.kind, " < ".join(frames[:3]))
     if target.kind.startswith("error:"):
         cause = record.get("cause")
         text = normalized_exception(cause) if cause else re.sub(r"'[^']*'", "'<name>'", target.kind)

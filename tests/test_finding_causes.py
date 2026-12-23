@@ -3,7 +3,14 @@ import json
 import pytest
 from test_findings import SIN, add_finding
 
-from torchparity.finding_causes import differing_call, first_stage, normalized_exception, path_tokens, stage_of
+from torchparity.finding_causes import (
+    cause_key,
+    differing_call,
+    first_stage,
+    normalized_exception,
+    path_tokens,
+    stage_of,
+)
 from torchparity.findings import group_findings
 from torchparity.reduce import Target
 
@@ -110,3 +117,13 @@ def test_normalized_exception_merges_messages_that_differ_only_in_generated_file
 )
 def test_stage_names_the_compiler_of_a_configuration(config, stage):
     assert stage_of(config) == stage
+
+
+def test_crash_causes_name_the_program_without_its_module_number_or_the_float64_wrapper():
+    target = Target("eager", "cpu", "crash:SIGSEGV", True, "", "")
+    keys = []
+    for number in (0, 5):
+        frames = ["__init__.py:string_at", f"torchparity_program_{number}.py:fn", "float64_reference.py:__call__"]
+        keys.append(cause_key({}, target, {"frames": [*frames, "check_program.py:run_program"]}, ""))
+    assert keys[0] == keys[1]
+    assert keys[0][2] == "__init__.py:string_at < program.py:fn < check_program.py:run_program"
