@@ -11,10 +11,12 @@ def test_only_freezing_and_the_compilers_for_deployment_run_without_grad():
         "onnxruntime",
         "export",
         "aotinductor",
+        "tvm",
+        "iree",
     ]
 
 
-@pytest.mark.parametrize("name", ["openvino", "onnxruntime"])
+@pytest.mark.parametrize("name", ["openvino", "onnxruntime", "tvm", "iree"])
 def test_other_compilers_run_on_the_cpu_only(name):
     assert [c.name for c in resolve_configs([name], "cpu")] == [name]
     assert resolve_configs([name], "cuda") == []
@@ -99,6 +101,28 @@ def test_aotinductor_runs_each_graph_from_a_compiled_package(monkeypatch):
     assert packaged
     assert all(torch.allclose(a, b) for a, b in zip(expected, found, strict=True))
     assert torch.equal(eager_y, compiled_y)
+
+
+@pytest.mark.parametrize(("name", "package"), [("tvm", "tvm"), ("iree", "iree.turbine")])
+def test_tvm_and_iree_compile_a_function_without_grad(name, package):
+    pytest.importorskip(package)
+
+    def fn(x, y):
+        return torch.sigmoid(x) * y + torch.tanh(x - y)
+
+    x, y = torch.randn(4, 3), torch.randn(4, 3)
+    with torch.no_grad():
+        torch._dynamo.reset()
+        found = CONFIGS[name].compile(fn)(x, y)
+
+    assert torch.allclose(found, fn(x, y), atol=1e-6)
+
+
+def test_halide_generates_the_kernels_of_inductor():
+    config = CONFIGS["inductor-halide"]
+
+    assert config.backend == "inductor"
+    assert dict(config.options) == {"cpu_backend": "halide", "cuda_backend": "halide"}
 
 
 def test_fuzzing_adds_compiled_autograd_to_a_small_share_of_programs():

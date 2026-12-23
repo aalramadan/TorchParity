@@ -77,6 +77,7 @@ CONFIGS = {
         Config("inductor-fallback-random", options=(("fallback_random", True),)),
         Config("inductor-fullgraph", fullgraph=True),
         Config("inductor-compiled-autograd", compiled_autograd=True),
+        Config("inductor-halide", options=(("cpu_backend", "halide"), ("cuda_backend", "halide"))),
         Config(
             "openvino",
             backend="openvino",
@@ -95,6 +96,8 @@ CONFIGS = {
         ),
         Config("export", backend=export_backend, dynamic=False, inference=True, own_random=True),
         Config("aotinductor", backend=aotinductor_backend, dynamic=False, inference=True, own_random=True),
+        Config("tvm", backend="tvm", dynamic=False, cpu_only=True, inference=True, own_random=True),
+        Config("iree", backend="iree_turbine", dynamic=False, cpu_only=True, inference=True, own_random=True),
     )
 }
 

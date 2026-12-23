@@ -42,7 +42,7 @@ cd TorchParity
 pip install .
 ```
 
-TorchParity needs Python 3.11 or later and PyTorch 2.14 or later. Inductor also compiles C++ code for the CPU, which needs `g++` and the header files of Python. On Debian and Ubuntu, `sudo apt install g++ python3-dev` installs the two packages. `pip install .` also installs PyTorch when it is missing. The tensor programs run on the GPU when PyTorch can use an NVIDIA GPU through CUDA and on the CPU otherwise. The checks of other compilers need their packages, which `pip install ".[openvino]"` and `pip install ".[onnxruntime]"` add.
+TorchParity needs Python 3.11 or later and PyTorch 2.14 or later. Inductor also compiles C++ code for the CPU, which needs `g++` and the header files of Python. On Debian and Ubuntu, `sudo apt install g++ python3-dev` installs the two packages. `pip install .` also installs PyTorch when it is missing. The tensor programs run on the GPU when PyTorch can use an NVIDIA GPU through CUDA and on the CPU otherwise. The checks of other compilers need their packages, which `pip install ".[openvino]"`, `".[onnxruntime]"`, `".[tvm]"`, `".[iree]"`, and `".[halide]"` add.
 
 ### 🐳 Docker
 
@@ -113,7 +113,7 @@ mismatch on cpu in 3.2 s
 
 Each line of a difference gives the configuration, the path of the value, the kind of difference, and the two values. The path `[0]['out'][1]` points to the second output of the first call, since counting starts at zero. The kind `python` marks a difference in a plain Python value. The next line shows another incorrect value, for the format `.2e`. The exit code is 0 when every value matches and 1 when a value differs. `torchparity check --help` lists the other codes.
 
-A configuration is one way to call `torch.compile`. `inductor` is the default compiler, while `aot_eager` stops before Inductor. Without `--configs`, `check` runs these two. `--configs openvino` and `--configs onnxruntime` check the program under these compilers. `--configs export` runs each graph as a program of `torch.export`, lowered to the core ATen operators, and `--configs aotinductor` compiles each graph ahead of time with AOTInductor, as for a deployed model. On the GPU, AOTInductor also needs `CUDA_HOME` and the driver library `libcuda.so` on the path of the linker. `torchparity fuzz --configs openvino` checks random programs in the same way.
+A configuration is one way to call `torch.compile`. `inductor` is the default compiler, while `aot_eager` stops before Inductor. Without `--configs`, `check` runs these two. `--configs openvino` and `--configs onnxruntime` check the program under these compilers. `--configs export` runs each graph as a program of `torch.export`, lowered to the core ATen operators, and `--configs aotinductor` compiles each graph ahead of time with AOTInductor, as for a deployed model. On the GPU, AOTInductor also needs `CUDA_HOME` and the driver library `libcuda.so` on the path of the linker. `--configs tvm` and `--configs iree` compile each graph with Apache TVM and with IREE through IREE Turbine on the CPU, and `--configs inductor-halide` lets Inductor generate its kernels with Halide in place of C++ and Triton. `torchparity fuzz --configs openvino` checks random programs in the same way.
 
 A program file may also define `scenario(f, T)` for bugs that appear only on a later call. TorchParity passes `fn` as `f`, once compiled and once not, and the scenario may call `f` several times and change Python values between the calls.
 
