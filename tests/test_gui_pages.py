@@ -125,6 +125,15 @@ def test_finding_page_gives_the_triage_of_each_configuration_and_build(page):
     expect(triage.locator("tr", has_text="nightly")).to_contain_text("2.17.0.dev20261223+cu132")
 
 
+def test_finding_page_folds_a_long_stretch_of_removed_lines_until_asked(page):
+    open_page(page, "#/finding/python-nightly/crashes/python-cpu-8804")
+    fold = page.locator("table.diff tr.fold button").first
+    expect(fold).to_have_text("Show 176 removed lines")
+    shown = page.locator("table.diff tbody tr").count()
+    fold.click()
+    expect(page.locator("table.diff tbody tr")).to_have_count(shown + 175)
+
+
 def test_report_page_copies_the_draft(page):
     open_page(page, f"#/report/iree-cpu/{VALUE_FINDING}")
     draft = page.locator("#draft")

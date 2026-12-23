@@ -460,6 +460,10 @@ table.diff td.number {
   user-select: none;
 }
 
+table.diff tr.fold td {
+  padding: 4px 8px;
+}
+
 table.diff td {
   padding: 0 8px;
   border: 0;

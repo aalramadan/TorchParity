@@ -72,6 +72,44 @@ function differencesPanel(data) {
   return panel("Differences", "The uncompiled, compiled, and float64 values of each difference", ...body);
 }
 
+const FOLD_AFTER = 8;
+
+function diffRow(line) {
+  return el(
+    "tr",
+    line.state,
+    cell(line.left ?? "", "number"),
+    cell(line.left_text ?? "", line.left_text === null ? "code-line blank" : "code-line"),
+    cell(line.right ?? "", "number"),
+    cell(line.right_text ?? "", line.right_text === null ? "code-line blank" : "code-line"),
+  );
+}
+
+// A long stretch of removed lines, such as the helper classes of a Python program, folds into one row.
+function foldRemoved(rows, lines) {
+  const out = [];
+  let start = 0;
+  while (start < rows.length) {
+    let end = start;
+    while (end < rows.length && lines[end].state === "removed") {
+      end += 1;
+    }
+    if (end - start > FOLD_AFTER) {
+      const hidden = rows.slice(start, end);
+      const button = el("button", "ghost-button", `Show ${hidden.length} removed lines`);
+      button.type = "button";
+      const fold = el("tr", "fold", el("td", ""), el("td", "", button), el("td", ""), el("td", ""));
+      button.addEventListener("click", () => fold.replaceWith(...hidden));
+      out.push(fold);
+      start = end;
+    } else {
+      out.push(rows[start]);
+      start += 1;
+    }
+  }
+  return out;
+}
+
 function sourcePanel(data) {
   if (data.source_diff === null) {
     return panel(
@@ -80,16 +118,7 @@ function sourcePanel(data) {
       el("pre", "source", data.program),
     );
   }
-  const rows = data.source_diff.map((line) =>
-    el(
-      "tr",
-      line.state,
-      cell(line.left ?? "", "number"),
-      cell(line.left_text ?? "", line.left_text === null ? "code-line blank" : "code-line"),
-      cell(line.right ?? "", "number"),
-      cell(line.right_text ?? "", line.right_text === null ? "code-line blank" : "code-line"),
-    ),
-  );
+  const rows = foldRemoved(data.source_diff.map(diffRow), data.source_diff);
   const count = (text) => text.trimEnd().split("\n").length;
   const subtitle = `${count(data.program)} lines reduced to ${count(data.reduced)}; red marks what the reduction removed or changed, green what it wrote`;
   return panel("Program and reduced program", subtitle, table("diff", ["", "program.py", "", "reduced.py"], rows));
