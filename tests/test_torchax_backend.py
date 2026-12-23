@@ -62,6 +62,27 @@ def test_tensor_constants_of_a_graph_reach_jax():
     assert torch.allclose(compiled(fn, x), fn(x))
 
 
+def test_gradients_flow_through_jax_to_the_inputs_that_require_them():
+    def fn(x, w):
+        return (x.to(torch.float16).to(torch.float32) @ w).relu().sum()
+
+    x, w = torch.randn(3, 3), torch.randn(3, 2, requires_grad=True)
+    fn(x, w).backward()
+    expected, w.grad = w.grad, None
+    torch._dynamo.reset()
+    torch.compile(fn, backend=torchax_backend.torchax_backend, dynamic=False)(x, w).backward()
+
+    assert torch.allclose(w.grad, expected, atol=1e-6)
+
+
+def test_tensors_that_a_graph_creates_on_the_cpu_stay_in_jax():
+    def fn(x):
+        return x.to(device="cpu", dtype=torch.float64, copy=True) + torch.full((3,), 2.0, device=x.device)
+
+    x = torch.randn(3)
+    assert torch.equal(compiled(fn, x), fn(x))
+
+
 def test_random_operators_run_again_without_leaking_jax_tracers():
     def fn(x):
         return x + torch.rand(4)

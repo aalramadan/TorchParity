@@ -27,6 +27,8 @@ torchax.device_module.is_available = lambda: False
 # torchax turns off the fast path of attention at import; the uncompiled runs keep the default of PyTorch.
 torch.backends.mha.set_fastpath_enabled(True)
 _ENV = torchax.default_env()
+# torchax names its own device jax and treats a CPU tensor as one that leaves JAX.
+_JAX = torch.device("jax")
 
 
 class TpuCompileFailed(Exception):
@@ -48,7 +50,7 @@ def _compile_graph(graph, example_inputs, platform: str | None = None, topology:
     jitted = jax.jit(partial(_run_graph, graph))
     # The fake tensors of Dynamo would stand in for the tensor constants of the graph.
     with unset_fake_temporarily():
-        _move_constants(graph)
+        _place_in_jax(graph)
         if topology:
             try:
                 jitted.lower(*_specs(example_inputs, tpu_chip(topology))).compile()
@@ -60,7 +62,7 @@ def _compile_graph(graph, example_inputs, platform: str | None = None, topology:
         arrays = [jax.device_put(mappings.t2j(a, use_dlpack=False), device) for a in args]
         outputs, _ENV.prng_key = compiled(jax.device_put(_ENV.prng_key, device), *arrays)
         # The NumPy view of a JAX array is read-only and shares its buffer.
-        return [mappings.j2t(out, use_dlpack=False).clone() for out in outputs]
+        return [None if out is None else mappings.j2t(out, use_dlpack=False).clone() for out in outputs]
 
     return make_boxed_func(run)
 
@@ -79,12 +81,16 @@ def _specs(inputs, device) -> list[jax.ShapeDtypeStruct]:
     return [key, *shapes]
 
 
-def _move_constants(graph) -> None:
-    """Turn the tensor constants that a graph reads by attribute into tensors of torchax."""
+def _place_in_jax(graph) -> None:
+    """Turn the tensor constants of a graph into tensors of torchax and create its CPU tensors in JAX."""
     for node in graph.graph.nodes:
         value = getattr(graph, node.target, None) if node.op == "get_attr" else None
         if type(value) is torch.Tensor:
             setattr(graph, node.target, _ENV.to_xla(value))
+        device = node.kwargs.get("device")
+        if isinstance(device, torch.device) and device.type == "cpu":
+            node.update_kwarg("device", _JAX)
+    graph.recompile()
 
 
 def _run_graph(graph, key, *arrays):
