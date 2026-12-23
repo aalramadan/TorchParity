@@ -255,7 +255,7 @@ def _campaign(
         family=family,
         build=build,
         campaigns=campaigns,
-        rechecked=sorted(set(record.get("rechecked", [])) | set(recheck)),
+        rechecked=record.get("rechecked", []),
     )
     write_json(out / RUN_RECORD, record)
     print(
@@ -269,6 +269,7 @@ def _campaign(
     def on_result(result: dict) -> None:
         verdict = result["verdict"]
         counts[verdict["status"]] += 1
+        answered.add(result["seed"])
         folder = save_result(out, result)
         flagged = [f for f in verdict.get("findings", []) if f["kind"] != "error"]
         gross = any(f.get("severity") == "gross" for f in flagged)
@@ -297,7 +298,15 @@ def _campaign(
             )
 
     pool = WorkerPool(workers, out / "workers", timeout, FAMILY_RECYCLE.get(family, 200))
-    source = campaign_jobs(family, devices, first_seed, cuda_share, timeout, configs, recheck)
+    taken: list[int] = []
+    answered: set[int] = set()
+
+    def taking(jobs):
+        for job in jobs:
+            taken.append(job["seed"])
+            yield job
+
+    source = taking(campaign_jobs(family, devices, first_seed, cuda_share, timeout, configs, recheck))
     if max_jobs is not None:
         source = itertools.islice(source, max_jobs)
     interrupted = False
@@ -308,6 +317,12 @@ def _campaign(
     finally:
         pool.close()
         results.close()
+        # The pool takes jobs ahead of its workers; a seed still in its queue was never sent.
+        waiting = {job["seed"] for job in pool.pending}
+        lost = {s for s in taken if s in set(recheck) and s not in answered and s not in waiting}
+        if lost:
+            record["rechecked"] = sorted(set(record["rechecked"]) | lost)
+            write_json(out / RUN_RECORD, record)
     totals = ", ".join(f"{k} {v}" for k, v in counts.most_common())
     if interrupted:
         print(f"interrupted after {sum(counts.values())} programs: {totals}; run the same command to continue")

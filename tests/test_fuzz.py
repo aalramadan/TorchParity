@@ -1,6 +1,7 @@
 import itertools
 import json
 import os
+from collections import deque
 
 import pytest
 
@@ -9,6 +10,7 @@ from torchparity.found_bugs import FOUND_BUGS, TEMPLATES_VARIABLE
 from torchparity.fuzz import campaign, campaign_jobs, family_devices, seeds_to_recheck
 from torchparity.preflight import UNAVAILABLE_VARIABLE, PreflightFailed
 from torchparity.run_folder import RunBusy, lock_run, read_json
+from torchparity.run_folder import read_results as read_results_of
 
 GROSS = {"config": "aot_eager", "kind": "mismatch", "severity": "gross", "mismatches": []}
 PRECISION = {"config": "inductor", "kind": "mismatch", "severity": "precision", "mismatches": []}
@@ -28,6 +30,7 @@ def known_build(monkeypatch):
 def fake_pool(findings, interrupt_after=None):
     class FakePool:
         seeds: list[int] = []
+        pending: deque = deque()
 
         def __init__(self, size, folder, timeout, recycle=200):
             pass
@@ -247,3 +250,37 @@ def test_campaign_checks_only_the_requested_configurations_and_caches_the_passed
 def test_campaign_jobs_run_only_on_devices_where_a_requested_configuration_applies():
     jobs = list(itertools.islice(campaign_jobs("tensor", ("cpu", "cuda"), 0, 0.6, 600.0, ("openvino",)), 20))
     assert {job["device"] for job in jobs} == {"cpu"}
+
+
+def stopped_run(out):
+    lines = [json.dumps({"family": "tensor", "seed": s, "device": "cpu", "status": "ok"}) for s in (0, 5)]
+    (out / "results.jsonl").write_text("\n".join(lines) + "\n")
+
+
+def test_a_campaign_stopped_after_one_recheck_keeps_the_seeds_it_never_sent_for_the_next_run(tmp_path, monkeypatch):
+    class LookaheadPool(fake_pool([PRECISION])):
+        def run(self, jobs, on_result, until=None):
+            taken = [next(jobs) for _ in range(3)]
+            self.pending = deque(taken[1:])
+            super().run(iter(taken[:1]), on_result, until)
+
+    stopped_run(tmp_path)
+    monkeypatch.setattr(fuzz, "WorkerPool", LookaheadPool)
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",))
+    record = read_json(tmp_path / "run.json")
+    assert record is not None and record["rechecked"] == []
+    assert seeds_to_recheck(read_results_of(tmp_path), [0, 6], record["rechecked"]) == ([2, 3, 4], [])
+
+
+def test_a_recheck_seed_sent_to_a_worker_without_a_result_counts_as_checked_again(tmp_path, monkeypatch):
+    class InterruptedPool(fake_pool([PRECISION])):
+        def run(self, jobs, on_result, until=None):
+            next(jobs)
+            self.pending = deque()
+            raise KeyboardInterrupt
+
+    stopped_run(tmp_path)
+    monkeypatch.setattr(fuzz, "WorkerPool", InterruptedPool)
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",))
+    record = read_json(tmp_path / "run.json")
+    assert record is not None and record["rechecked"] == [1]
