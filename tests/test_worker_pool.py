@@ -12,10 +12,6 @@ from torchparity.worker_pool import WorkerPool
 
 OK = "import torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    return T.randn(3)\n"
 CRASH = "import os\nimport torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    os._exit(3)\n"
-COMPILE_THREADS = (
-    "import os\nimport torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n"
-    "    assert os.environ.get('TORCHINDUCTOR_COMPILE_THREADS') == '1'\n    return T.randn(3)\n"
-)
 HANG = "import time\nimport torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    time.sleep(60)\n"
 
 
@@ -308,13 +304,10 @@ def test_a_worker_killed_by_the_machine_is_retried_and_never_reported_as_a_crash
         pool.close()
 
 
-def test_pool_workers_compile_without_a_process_pool_of_inductor(tmp_path, monkeypatch):
+def test_a_pool_leaves_the_compile_threads_of_inductor_to_the_command_line(tmp_path, monkeypatch):
     monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising=False)
-    pool = WorkerPool(1, tmp_path, timeout=120)
-    try:
-        assert run(pool, [COMPILE_THREADS]) == ["ok"]
-    finally:
-        pool.close()
+    WorkerPool(1, tmp_path, timeout=120).close()
+    assert "TORCHINDUCTOR_COMPILE_THREADS" not in os.environ
 
 
 HANG_WITH_CHILD = """import subprocess

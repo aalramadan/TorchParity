@@ -110,8 +110,6 @@ class WorkerPool:
 
     def __init__(self, size: int, folder: Path, timeout: float, recycle: int = 200):
         os.environ.setdefault("PYTHONHASHSEED", "0")
-        # Inductor would start a sidecar with a compile process per CPU in every worker.
-        os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
         self.folder = folder
         self.timeout = timeout
         self.recycle = recycle
