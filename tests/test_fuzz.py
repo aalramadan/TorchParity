@@ -334,3 +334,14 @@ def test_campaign_counts_one_bug_and_one_seed_in_the_singular(tmp_path, monkeypa
     out = capsys.readouterr().out
     assert "probing 1 bug found before" in out and "left out the templates of 1 bug that" in out
     assert "checking again 1 seed that a stopped run left without a result" in out
+
+
+def test_a_run_with_only_timeouts_ends_with_the_command_that_rechecks_one_and_not_with_reduce(tmp_path):
+    folder = tmp_path / "crashes" / "tensor-cpu-4"
+    folder.mkdir(parents=True)
+    (folder / "program.py").write_text("")
+    verdict = {"status": "timeout", "family": "tensor", "device": "cpu", "findings": [], "stage": "uncompiled"}
+    (folder / "verdict.json").write_text(json.dumps(verdict))
+    line = fuzz.closing_line(tmp_path)
+    assert "torchparity reduce" not in line
+    assert f"torchparity check {folder / 'program.py'} --device cpu --timeout" in line

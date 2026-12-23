@@ -10,7 +10,7 @@ from torchparity.child_check import check_in_child
 from torchparity.crash_findings import crash_record, crash_target
 from torchparity.finding_causes import cause_key
 from torchparity.found_bugs import matching_bug
-from torchparity.fuzz import FINDING_FOLDERS, counted
+from torchparity.fuzz import FINDING_FOLDERS, counted, timeout_folders, timeout_line
 from torchparity.reduce import CRASH, Reducer, Target, matching_difference
 from torchparity.repro_script import render_repro
 from torchparity.run_folder import read_json, write_json, write_text
@@ -161,6 +161,9 @@ def reduce_run(
     count = max(1, min(workers, len(chosen)))
     budget = "every finding" if per_group is None else f"at most {per_group} findings of each group"
     print(f"reducing {counted(len(chosen), 'finding')} with {counted(count, 'worker')}, {budget}", flush=True)
+    timeouts = timeout_folders(run)
+    if timeouts:
+        print(timeout_line(timeouts), flush=True)
     pools: Queue = Queue()
     for i in range(count):
         pools.put(WorkerPool(1, run / "reduce-workers" / str(i), timeout, recycle=400))

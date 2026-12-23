@@ -329,6 +329,28 @@ def test_report_refuses_a_folder_that_holds_no_finding(tmp_path, capsys):
     assert "is no finding folder" in usage_error(["report", str(tmp_path)], capsys)
 
 
+def timeout_folder(run):
+    folder = run / "crashes" / "tensor-cpu-4"
+    folder.mkdir(parents=True)
+    (folder / "program.py").write_text(PROGRAM)
+    verdict = {"status": "timeout", "family": "tensor", "device": "cpu", "findings": [], "stage": "inductor"}
+    (folder / "verdict.json").write_text(json.dumps(verdict))
+    (run / "results.jsonl").write_text("")
+    return folder
+
+
+def test_report_of_a_timeout_names_the_command_that_rechecks_it(tmp_path, capsys):
+    folder = timeout_folder(tmp_path)
+    assert f"torchparity check {folder / 'program.py'}" in usage_error(["report", str(folder)], capsys)
+
+
+def test_groups_name_the_timeouts_that_no_reduction_shrinks(tmp_path, capsys):
+    folder = timeout_folder(tmp_path)
+    assert main(["groups", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert f"torchparity check {folder / 'program.py'}" in out and "next: torchparity reduce" not in out
+
+
 def test_report_names_the_saved_files_and_the_command_that_runs_the_script(tmp_path, monkeypatch, capsys):
     folder = tmp_path / "findings" / "python-cpu-1"
     folder.mkdir(parents=True)
