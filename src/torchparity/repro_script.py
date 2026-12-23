@@ -54,6 +54,20 @@ def snap(value, seen=()):
         return value
 """
 
+DIFFERS_HELPER = """
+def differs(uncompiled, compiled):
+    # The names of grad_fn differ between the runs by design; values beyond rounding or a changed form differ.
+    if re.sub(r"grad_fn=<\\w+>", "", repr(uncompiled)) != re.sub(r"grad_fn=<\\w+>", "", repr(compiled)):
+        return True
+    try:
+        torch.testing.assert_close(compiled, uncompiled, equal_nan=True)
+    except AssertionError:
+        return True
+    except TypeError:
+        return False
+    return False
+"""
+
 LIKE = "torch.randn(tuple({t}.shape), dtype=torch.float64).to(torch.bfloat16).to(torch.float16).to({t})"
 
 
@@ -228,6 +242,7 @@ def render_repro(
         text = PROFILE_HELPER if rewriter.uses_profiles else SPECIAL_HELPER
         helpers.append(text.format(values=values, float_profile=inspect.getsource(float_profile)))
     helpers += [SNAP_HELPER] if rewriter.uses_snap or "snap(" in "\n".join(lines) else []
+    helpers.append(DIFFERS_HELPER)
     run = "\n".join(head + lines)
     main = _main(shown, kind, config)
     if fresh:
@@ -238,7 +253,7 @@ def render_repro(
 
 def _imports(tree: ast.Module, rewriter: _FactoryCallRewriter, fresh: bool) -> str:
     present = {a.name for s in tree.body if isinstance(s, ast.Import) for a in s.names}
-    needed = {"torch"} - present
+    needed = {"re", "sys", "torch"} - present
     if rewriter.uses_snap:
         needed.add("copy")
     if fresh:
@@ -333,7 +348,13 @@ def _main(shown: str, kind: str, config: Config) -> str:
             "    run(False)",
             "except Exception as exc:",
             '    print("uncompiled run raised", type(exc).__name__, exc)',
-            'print("compiled run returned", run(True))',
+            "try:",
+            "    returned = run(True)",
+            "except Exception as exc:",
+            '    print("compiled run raised", type(exc).__name__, exc)',
+            "else:",
+            '    print("compiled run returned", returned)',
+            "    sys.exit(1)",
         ]
     else:
         # The uncompiled result prints first; a compile error or a crash then ends the script at the compiled run.
@@ -347,6 +368,9 @@ def _main(shown: str, kind: str, config: Config) -> str:
         statements.append(
             f'print("largest difference:", (uncompiled{shown}.double() - compiled{shown}.double()).abs().max().item())'
         )
+    if kind != "accepts-invalid":
+        # The script ends with exit code 1 while it shows the difference, for git bisect run and CI.
+        statements += [f"if differs(uncompiled{shown}, compiled{shown}):", "    sys.exit(1)"]
     if config.compiled_autograd:
         position = statements.index("compiled = run(True)")
         statements[position] = "with compiled_autograd._enable(torch.compile):\n    compiled = run(True)"

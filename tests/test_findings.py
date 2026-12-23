@@ -1,6 +1,7 @@
 import json
 import threading
 
+import pytest
 from test_reduce import SEGFAULTS, CrashingPool, InlinePool, use_backend
 
 from torchparity import findings
@@ -102,7 +103,9 @@ def test_reduce_run_writes_a_standalone_script_beside_each_reduced_program(tmp_p
     folder = add_finding(tmp_path, "a", SIN)
     reduce_run(tmp_path, workers=1)
     capsys.readouterr()
-    exec(compile((folder / "repro.py").read_text(), "repro.py", "exec"), {"__name__": "__main__"})
+    with pytest.raises(SystemExit) as exit_info:
+        exec(compile((folder / "repro.py").read_text(), "repro.py", "exec"), {"__name__": "__main__"})
+    assert exit_info.value.code == 1
     printed = capsys.readouterr().out
     assert "uncompiled result[0]:" in printed and "largest difference: 1.0" in printed
 

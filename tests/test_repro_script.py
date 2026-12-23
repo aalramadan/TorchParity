@@ -146,7 +146,10 @@ def run_in_process(text, tmp_path, capsys) -> tuple[dict, str]:
     path = tmp_path / "repro.py"
     path.write_text(text)
     capsys.readouterr()
-    namespace = runpy.run_path(str(path), run_name="__main__")
+    try:
+        namespace = runpy.run_path(str(path), run_name="__main__")
+    except SystemExit as exc:
+        namespace = {"exit": exc.code}
     return namespace, capsys.readouterr().out
 
 
@@ -206,7 +209,7 @@ def test_rendered_scenario_compiles_what_build_returns(tmp_path):
 def test_rendered_script_prints_a_self_referential_value_without_crashing(tmp_path):
     path = difference_path(CYCLE, "eager")
     done = run_script(render_repro(CYCLE, "eager", "cpu", path, "structure"), tmp_path)
-    assert done.returncode == 0, done.stderr[-500:]
+    assert done.returncode == 1, done.stderr[-500:]
     uncompiled, compiled = printed_runs(done.stdout)
     assert "<cycle>" in uncompiled and uncompiled != compiled
 
@@ -216,9 +219,9 @@ def test_rendered_default_program_shows_alias_and_requires_grad_differences(monk
         use_backend(monkeypatch, name)
     for backend in ("sin_wrong", detaches.__name__):
         path = difference_path(VIEWS, backend)
-        _, out = run_in_process(render_repro(VIEWS, backend, "cpu", path), tmp_path, capsys)
+        namespace, out = run_in_process(render_repro(VIEWS, backend, "cpu", path), tmp_path, capsys)
         uncompiled, compiled = printed_runs(out)
-        assert uncompiled != compiled
+        assert uncompiled != compiled and namespace["exit"] == 1
 
 
 def test_rendered_variants_draw_the_inputs_that_torchparity_checks(tmp_path, capsys):
@@ -268,7 +271,7 @@ def test_rendered_script_shows_a_difference_in_module_state_globals_and_shared_s
     verdict = check_program(Program(source), "cpu", resolve_configs(["eager"], "cpu"))
     difference = verdict.findings[0]["mismatches"][0]
     done = run_script(render_repro(source, "eager", "cpu", difference["path"], difference["kind"]), tmp_path)
-    assert done.returncode == 0, done.stderr[-500:]
+    assert done.returncode == 1, done.stderr[-500:]
     uncompiled, compiled = printed_runs(done.stdout)
     assert uncompiled != compiled, done.stdout
 
@@ -326,3 +329,19 @@ def test_rendered_script_of_a_random_program_draws_the_same_numbers_in_each_run(
     _, out = run_in_process(text, tmp_path, capsys)
     uncompiled, compiled = printed_runs(out)
     assert uncompiled == compiled
+
+
+RAISES_IN_BOTH_RUNS = "import torch\n\ndef fn(x):\n    return x @ x\n\ndef inputs(T):\n    return (T.randn(2, 3),)\n"
+
+
+def test_rendered_script_of_an_accepted_invalid_input_exits_with_0_once_the_compiled_run_raises_too(tmp_path):
+    done = run_script(render_repro(RAISES_IN_BOTH_RUNS, "eager", "cpu", "", "accepts-invalid"), tmp_path)
+    assert done.returncode == 0, done.stderr[-500:]
+    assert "uncompiled run raised RuntimeError" in done.stdout and "compiled run raised RuntimeError" in done.stdout
+
+
+def test_rendered_script_exits_with_0_when_the_runs_differ_only_in_rounding_or_grad_fn(tmp_path, capsys):
+    namespace, _ = run_in_process(render_repro(PROGRAM, "aot_eager", "cpu", "[0]['out'][0]", "value"), tmp_path, capsys)
+    assert "exit" not in namespace
+    assert not namespace["differs"](torch.ones(3, requires_grad=True) * 2, torch.ones(3, requires_grad=True) + 1)
+    assert namespace["differs"](torch.tensor([0.0]), torch.tensor([1e-3])) and namespace["differs"](0.0, -0.0)
