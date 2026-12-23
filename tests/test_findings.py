@@ -1,4 +1,5 @@
 import json
+import threading
 
 from test_reduce import SEGFAULTS, CrashingPool, InlinePool, use_backend
 
@@ -41,8 +42,21 @@ def add_finding(run, name: str, source: str, config: str = "sin_wrong"):
     return folder
 
 
+class SerialInlinePool(InlinePool):
+    """Runs the checks of parallel reductions one at a time, as the separate worker processes of a run would.
+
+    Checks in one process share the seed of torch and the caches of Dynamo.
+    """
+
+    lock = threading.Lock()
+
+    def run(self, jobs, on_result):
+        with self.lock:
+            super().run(jobs, on_result)
+
+
 def inline_pool(monkeypatch) -> None:
-    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: InlinePool())
+    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: SerialInlinePool())
 
 
 def test_cluster_key_separates_differences_in_different_sections():
