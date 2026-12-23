@@ -1,7 +1,10 @@
+import ast
 import enum
 import json
 import math
+from pathlib import Path
 
+import pytest
 import torch
 
 from torchparity.compare import compare_runs, compare_tensor
@@ -451,3 +454,53 @@ def test_a_data_dependent_length_passes_when_each_value_has_a_match_within_round
     square = snap(torch.zeros(2, 2, dtype=torch.bfloat16))
     found = compare_tensor("out", square, snap(torch.zeros(2, 3, dtype=torch.bfloat16)), None)
     assert found is not None and found.kind == "shape"
+
+
+# Each case holds the leaves of an uncompiled, a compiled, and a float64 run, the verdict that the rule gives
+# (expected), and the right one (truth), which differ in the known limits of the rule.
+CASES = json.loads((Path(__file__).parent / "data" / "judgment_cases.json").read_text())
+
+
+def case_number(value):
+    return float(value) if isinstance(value, str) else value
+
+
+def case_leaf(encoded: list) -> Leaf:
+    path, kind, value = encoded
+    if kind == "tensor":
+        dtype = getattr(torch, value["dtype"])
+        numbers = [case_number(v) for v in value["values"]]
+        if dtype.is_complex:
+            real = torch.tensor(numbers, dtype=torch.float64).reshape(*value["shape"], 2)
+            t = torch.view_as_complex(real).to(dtype)
+        elif dtype.is_floating_point:
+            t = torch.tensor(numbers, dtype=torch.float64).reshape(value["shape"]).to(dtype)
+        else:
+            t = torch.tensor(numbers, dtype=dtype).reshape(value["shape"])
+        return Leaf(path, kind, TensorSnapshot(t, value["requires_grad"], value["type"], value["device"]))
+    if kind == "float":
+        return Leaf(path, kind, case_number(value))
+    if kind == "complex":
+        return Leaf(path, kind, complex(*(case_number(v) for v in value)))
+    if kind == "exact":
+        return Leaf(path, kind, ast.literal_eval(value))
+    return Leaf(path, kind, value)
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
+def test_each_labeled_case_gets_its_expected_verdict(case):
+    reference = [case_leaf(leaf) for leaf in case["float64"]] if case["float64"] is not None else None
+    eager = [case_leaf(leaf) for leaf in case["uncompiled"]]
+    found = compare_runs(eager, [case_leaf(leaf) for leaf in case["compiled"]], reference, case["values"])
+    assert ("mismatch" if found else "ok") == case["expected"], [m.detail for m in found]
+
+
+def test_the_labeled_cases_hold_the_known_misses_false_alarms_and_found_bugs():
+    names = {case["name"] for case in CASES}
+    named = {"mb_one_element_fp16", "bfloat16-cos-of-large-arguments", "outlier-hides-negated-bfloat16"}
+    named |= {"float64-sign-flip-beside-5e307", "float32-erf-of-small-arguments", "float64-remainder-near-1e17"}
+    assert named <= names
+    assert sum(name.startswith("found-bug-") for name in names) >= 11
+    assert [case["name"] for case in CASES if case["truth"] != case["expected"]] == [
+        "float32-sum-cancelled-to-rounding-noise"
+    ]
