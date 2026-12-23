@@ -117,6 +117,35 @@ def test_finding_page_sets_the_three_values_side_by_side_and_the_reduction_besid
     expect(page.locator("table.diff thead")).to_contain_text("reduced.py")
 
 
+@pytest.mark.parametrize(
+    ("fields", "texts"),
+    [
+        (
+            {"count": 1, "total": 1, "index": [], "uncompiled": -0.0, "compiled": 0.0, "float64": -0.0},
+            ["-", "-0", "0", "-0"],
+        ),
+        (
+            {"dtype": "float32", "uncompiled": 0.10000000149011612, "compiled": 0.25, "float64": 0.1, "index": [1, 2]},
+            ["at (1, 2)", "0.100000001", "0.25", "0.1"],
+        ),
+    ],
+)
+def test_finding_page_writes_a_number_with_its_sign_and_the_digits_of_its_dtype(browser, tmp_path, fields, texts):
+    run = shutil.copytree(IREE, tmp_path / "iree-cpu")
+    path = run / VALUE_FINDING / "verdict.json"
+    verdict = json.loads(path.read_text())
+    verdict["findings"][0]["mismatches"][0].update(fields)
+    path.write_text(json.dumps(verdict))
+    context = browser.new_context()
+    with served([run]) as server:
+        tab = context.new_page()
+        tab.goto(f"http://localhost:{server.server_address[1]}/#/finding/iree-cpu/{VALUE_FINDING}")
+        cells = tab.locator("table.values tbody tr").first.locator("td")
+        for position, text in enumerate(texts, start=2):
+            expect(cells.nth(position)).to_have_text(text)
+    context.close()
+
+
 def test_finding_page_gives_the_triage_of_each_configuration_and_build(page):
     open_page(page, "#/finding/python-nightly/crashes/python-cpu-8804")
     triage = page.locator("section.panel", has=page.get_by_role("heading", name="Triage"))

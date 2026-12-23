@@ -9,6 +9,9 @@ function noFinding(view) {
 }
 
 function where(m) {
+  if (Array.isArray(m.index) && !m.index.length) {
+    return "";
+  }
   const parts = [];
   if (m.index !== null && m.index !== undefined) {
     parts.push(`at ${Array.isArray(m.index) ? `(${m.index.join(", ")})` : m.index}`);
@@ -19,8 +22,18 @@ function where(m) {
   return parts.join("; ");
 }
 
-function value(text, className = "") {
-  return cell(text === null || text === undefined ? "-" : String(text), `mono value ${className}`.trim());
+const NINE_DIGITS = ["float32", "bfloat16", "float16", "complex64"];
+
+function numberText(number, dtype) {
+  if (Object.is(number, -0)) {
+    return "-0";
+  }
+  return NINE_DIGITS.includes(dtype) && Number.isFinite(number) ? String(Number(number.toPrecision(9))) : String(number);
+}
+
+function value(given, dtype, className = "") {
+  const text = given === null || given === undefined ? "-" : numberText(given, dtype);
+  return cell(text, `mono value ${className}`.trim());
 }
 
 function mismatchRows(mismatches) {
@@ -38,7 +51,8 @@ function mismatchRows(mismatches) {
       return row(head, kind, detail);
     }
     const bounds = m.error === null || m.error === undefined ? "-" : `${m.error} (allowed ${m.allowed ?? "-"})`;
-    return row(head, kind, where(m) || "-", value(m.uncompiled), value(m.compiled, "compiled"), value(m.float64), bounds);
+    const values = [value(m.uncompiled, m.dtype), value(m.compiled, m.dtype, "compiled"), value(m.float64, m.dtype)];
+    return row(head, kind, where(m) || "-", ...values, bounds);
   });
 }
 
