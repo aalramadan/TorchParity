@@ -87,7 +87,9 @@ def test_fuzz_passes_the_requested_configurations(tmp_path, calls):
 
 
 def test_fuzz_rejects_an_unknown_configuration(tmp_path, calls, capsys):
-    assert "tvm" in usage_error(["fuzz", "--out", str(tmp_path), "--devices", "cpu", "--configs", "tvm"], capsys)
+    assert "no-such-config" in usage_error(
+        ["fuzz", "--out", str(tmp_path), "--devices", "cpu", "--configs", "no-such-config"], capsys
+    )
     assert calls == []
 
 
