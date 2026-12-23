@@ -43,7 +43,7 @@ def target_of(folder: Path, verdict: dict) -> Target | None:
     """Return what a reduction of a finding keeps: its mismatch, its compile error, or the signal of its crash."""
     if verdict.get("status") == "crash":
         device = verdict.get("device", "cpu")
-        return crash_target(crash_record(folder, device, verdict.get("eager_error")), device)
+        return crash_target(crash_record(folder, device, verdict.get("eager_error"), verdict.get("stage")), device)
     return primary_target(verdict)
 
 

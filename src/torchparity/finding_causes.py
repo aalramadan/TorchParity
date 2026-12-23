@@ -1,6 +1,7 @@
 import ast
 import re
 
+from torchparity.crash_findings import UNCOMPILED
 from torchparity.reduce import CRASH, Target, error_key
 from torchparity.value_paths import normalize_repr
 
@@ -236,7 +237,8 @@ def cause_key(verdict: dict, target: Target, record: dict, source: str) -> tuple
     """
     if target.kind.startswith(CRASH):
         frames = [normalize_repr(frame) for frame in record.get("frames", []) if frame != CALL_WRAPPER]
-        return (stage_of(target.config), target.kind, " < ".join(frames[:3]))
+        stage = UNCOMPILED if target.section == UNCOMPILED else stage_of(target.config)
+        return (stage, target.kind, " < ".join(frames[:3]))
     if target.kind.startswith("error:"):
         cause = record.get("cause")
         text = normalized_exception(cause) if cause else re.sub(r"'[^']*'", "'<name>'", target.kind)

@@ -2,6 +2,9 @@ from test_reduce import SEGFAULTS
 
 from torchparity import crash_findings
 from torchparity.crash_findings import crash_record, crash_target, localize_crash
+from torchparity.finding_causes import cause_key
+from torchparity.findings import PER_GROUP, reduce_plan
+from torchparity.run_folder import write_json
 
 
 def test_localize_crash_names_the_first_configuration_that_dies_with_its_signal_and_frames(monkeypatch):
@@ -34,3 +37,36 @@ def test_a_worker_killed_by_sigkill_is_no_crash_finding(tmp_path):
     (folder / "program.py").write_text("")
     record = crash_record(folder, "cpu", "worker exit code -9")
     assert record["killed"] and crash_target(record, "cpu") is None
+
+
+def fpe_under(config):
+    def check(items):
+        fpe = {"status": "crash", "signal": "SIGFPE", "exit": -8, "frames": ["a.py:f"]}
+        return {"torch": "x"}, [fpe if item["config"] == config else {"status": "ok"} for item in items]
+
+    return check
+
+
+def test_a_crash_under_a_configuration_outside_the_crash_list_is_localized_under_it(tmp_path, monkeypatch):
+    folder = tmp_path / "crashes" / "tensor-cpu-5"
+    folder.mkdir(parents=True)
+    (folder / "program.py").write_text("")
+    verdict = {
+        "status": "crash",
+        "device": "cpu",
+        "findings": [],
+        "eager_error": "worker exit code -8",
+        "stage": "iree",
+    }
+    write_json(folder / "verdict.json", verdict)
+    # A crash.json saved before the stage of the crash was rerun lacks the run of that configuration.
+    write_json(folder / "crash.json", {"runs": {"uncompiled": {"status": "ok"}}, "config": None})
+    monkeypatch.setattr(crash_findings, "check_in_child", fpe_under("iree"))
+    chosen, _ = reduce_plan(tmp_path, None, PER_GROUP)
+    assert [(f, t.config, t.kind) for f, t in chosen] == [(folder, "iree", "crash:SIGFPE")]
+
+
+def test_a_crash_of_the_uncompiled_run_groups_under_the_stage_uncompiled():
+    record = {"config": "uncompiled", "signal": "SIGSEGV", "exit": -11, "frames": ["a.py:f"]}
+    target = crash_target(record, "cpu")
+    assert cause_key({"status": "crash"}, target, record, "")[0] == "uncompiled"
