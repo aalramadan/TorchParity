@@ -1,4 +1,5 @@
 import json
+import os
 from dataclasses import replace
 
 import torchparity.child_check as child_check
@@ -39,6 +40,13 @@ def test_fault_frames_list_the_innermost_frames_first_as_file_and_function():
 def test_child_environment_fixes_the_hash_seed_as_workers_do(monkeypatch):
     monkeypatch.delenv("PYTHONHASHSEED", raising=False)
     assert child_check.child_environment()["PYTHONHASHSEED"] == "0"
+
+
+def test_child_environment_keeps_the_python_path_of_the_caller_after_the_build(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "/site/nightly")
+    assert child_check.child_environment()["PYTHONPATH"].split(os.pathsep)[0] == "/site/nightly"
+    paths = child_check.child_environment("/site/build")["PYTHONPATH"].split(os.pathsep)
+    assert paths[:2] == ["/site/build", "/site/nightly"]
 
 
 def test_a_child_killed_by_sigkill_is_reported_as_killed_and_its_item_is_retried_once(monkeypatch):

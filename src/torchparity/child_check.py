@@ -27,7 +27,7 @@ KILL_CODES = (-9, 137)
 
 def child_environment(python_path: str = "") -> dict:
     """Return the environment of a child process that imports the PyTorch on python_path and this package."""
-    paths = [p for p in (python_path, PACKAGE) if p]
+    paths = [p for p in (python_path, os.environ.get("PYTHONPATH", ""), PACKAGE) if p]
     # Set iteration order depends on the hash seed; workers fix it at 0 and a finding repeats only with the same.
     environment = {"PYTHONHASHSEED": "0", **os.environ}
     return dict(environment, PYTHONPATH=os.pathsep.join(paths), PYTHONFAULTHANDLER="1")
