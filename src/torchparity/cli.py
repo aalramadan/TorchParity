@@ -1,5 +1,6 @@
 import argparse
 import ast
+import hashlib
 import json
 import sys
 import tempfile
@@ -316,12 +317,15 @@ def machine_problems(verdict: dict) -> list[str]:
 
 def check_file(path: Path, device: str, configs: list[str], invalid_inputs: bool, timeout: float) -> dict:
     """Check a program file in a child process, which reports a hang or a crash with the run in progress."""
+    source = path.read_text()
+    # Programs of the same file name from different folders get their own finding folders.
+    digest = hashlib.sha256(source.encode()).hexdigest()[:8]
     job = {
         "id": 0,
-        "source": path.read_text(),
+        "source": source,
         "name": path.stem,
         "family": "check",
-        "seed": path.stem,
+        "seed": f"{path.stem}-{digest}",
         "device": device,
         "configs": configs,
         "invalid_inputs": invalid_inputs,

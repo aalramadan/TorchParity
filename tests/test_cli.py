@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -230,9 +231,10 @@ def test_check_saves_a_finding_that_reduce_reads(tmp_path, capsys):
     out = tmp_path / "run"
     assert main(["check", write(tmp_path, "mismatch.py", MISMATCH), "--configs", "eager", "--out", str(out)]) == 1
     folders = finding_folders(out)
-    assert [f.name for f in folders] == ["check-cpu-mismatch"]
+    name = f"check-cpu-mismatch-{hashlib.sha256(MISMATCH.encode()).hexdigest()[:8]}"
+    assert [f.name for f in folders] == [name]
     assert primary_target(json.loads((folders[0] / "verdict.json").read_text())) is not None
-    assert json.loads((out / "results.jsonl").read_text())["folder"] == "findings/check-cpu-mismatch"
+    assert json.loads((out / "results.jsonl").read_text())["folder"] == f"findings/{name}"
     assert "torchparity reduce" in capsys.readouterr().out
 
 
@@ -399,3 +401,19 @@ def test_check_keeps_a_compile_error_that_the_preflight_does_not_explain(tmp_pat
     compile_error_check(monkeypatch)
     monkeypatch.setattr(cli, "failed_pairs", lambda keys: {})
     assert main(["check", write(tmp_path, "program.py", PROGRAM), "--configs", "inductor"]) == 3
+
+
+def test_check_out_keeps_two_different_programs_of_the_same_file_name_apart(tmp_path, capsys):
+    out = tmp_path / "run"
+    for folder, source in (("a", MISMATCH), ("b", MISMATCH.replace("x + 1", "x + 2"))):
+        (tmp_path / folder).mkdir()
+        assert (
+            main(["check", write(tmp_path / folder, "program.py", source), "--configs", "eager", "--out", str(out)])
+            == 1
+        )
+    folders = finding_folders(out)
+    assert len(folders) == 2
+    assert {(f / "program.py").read_text() for f in folders} == {MISMATCH, MISMATCH.replace("x + 1", "x + 2")}
+    assert [r["folder"] for r in map(json.loads, (out / "results.jsonl").read_text().splitlines())] == [
+        str(f.relative_to(out)) for f in folders
+    ]
