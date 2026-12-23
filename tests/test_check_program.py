@@ -653,6 +653,7 @@ def test_another_exception_of_the_compiled_run_is_flagged():
     assert verdict.status == "mismatch"
     mismatch = verdict.findings[0]["mismatches"][0]
     assert mismatch["kind"] == "exception" and "TypeError" in mismatch["detail"]
+    assert mismatch["count"] is None and mismatch["allowed"] is None
 
 
 EAGER_ONLY_RAISE = """

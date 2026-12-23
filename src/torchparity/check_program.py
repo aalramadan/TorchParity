@@ -9,7 +9,7 @@ import torch
 from torch._dynamo.exc import TorchDynamoException
 from torch._dynamo.utils import counters
 
-from torchparity.compare import compare_runs
+from torchparity.compare import Mismatch, compare_runs
 from torchparity.compile_configs import Config
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
@@ -385,19 +385,13 @@ def _check_raising(
             kind, detail = "exception", f"the compiled run raised {compiled.error}"
         else:
             continue
+        mismatch = Mismatch("", kind, "gross", f"the uncompiled run raised {eager.error}; {detail}")
         findings.append(
             {
                 "config": config.name,
                 "kind": "accepts-invalid" if kind == "accepts-invalid" else "mismatch",
                 "severity": "gross",
-                "mismatches": [
-                    {
-                        "path": "",
-                        "kind": kind,
-                        "severity": "gross",
-                        "detail": f"the uncompiled run raised {eager.error}; {detail}",
-                    }
-                ],
+                "mismatches": [mismatch.to_dict()],
             }
         )
     status = "mismatch" if findings else "invalid"

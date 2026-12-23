@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 
 import torch
@@ -28,20 +29,67 @@ _REAL = {torch.complex64: torch.float32, torch.complex128: torch.float64}
 
 @dataclass
 class Mismatch:
-    """A difference between the eager run and a compiled run at one observed path."""
+    """A difference between the eager run and a compiled run at one observed path.
+
+    A difference of values also names how many elements differ, out of how many, and the worst one with its
+    uncompiled, compiled, and float64 values, its error, and its allowance.
+    """
 
     path: str
     kind: str
     severity: str
     detail: str
     dtype: str = ""
+    count: int | None = None
+    total: int | None = None
+    index: list[int] | None = None
+    uncompiled: int | float | None = None
+    compiled: int | float | None = None
+    float64: int | float | None = None
+    error: float | None = None
+    allowed: float | None = None
 
     def to_dict(self) -> dict:
-        """Return the mismatch as a plain dictionary, with the dtype of a tensor leaf."""
-        found = {"path": self.path, "kind": self.kind, "severity": self.severity, "detail": self.detail}
-        if self.dtype:
-            found["dtype"] = self.dtype
-        return found
+        """Return the mismatch as a plain dictionary that strict JSON holds, null where a field has no number."""
+        return {
+            "path": self.path,
+            "kind": self.kind,
+            "severity": self.severity,
+            "detail": self.detail,
+            "dtype": self.dtype or None,
+            "count": self.count,
+            "total": self.total,
+            "index": self.index,
+            "uncompiled": _number(self.uncompiled),
+            "compiled": _number(self.compiled),
+            "float64": _number(self.float64),
+            "error": _number(self.error),
+            "allowed": _number(self.allowed),
+        }
+
+
+def _number(value) -> int | float | None:
+    """Return a value as a JSON number, or None for a missing, infinite, or NaN value."""
+    if value is None or isinstance(value, int):
+        return value
+    return value if math.isfinite(value) else None
+
+
+def _element(e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None, index: tuple[int, ...], count: int) -> dict:
+    """Return the fields of a Mismatch that name the element at an index and how many elements differ."""
+    return {
+        "count": count,
+        "total": e.numel(),
+        "index": list(index),
+        "uncompiled": _item(e[index]),
+        "compiled": _item(c[index]),
+        "float64": _item(r[index]) if r is not None else None,
+    }
+
+
+def _item(value: torch.Tensor) -> int | float:
+    item = value.item()
+    return int(item) if isinstance(item, bool) else item
 
 
 def compare_runs(
@@ -120,20 +168,37 @@ def _compare_number(e: Leaf, c: Leaf, r: Leaf | None) -> Mismatch | None:
     reference = r if r is not None and r.kind == e.kind else None
     et, ct = _number_tensor(e.value), _number_tensor(c.value)
     rt = _number_tensor(reference.value) if reference is not None else None
-    if _nonfinite_difference(et, ct, rt) is not None:
-        return Mismatch(e.path, "python", "gross", f"uncompiled {e.value!r}, compiled {c.value!r}")
+    detail = f"uncompiled {e.value!r}, compiled {c.value!r}"
+    # A complex number is judged as its real and imaginary parts, which its index names.
+    parts = list(range(et.numel())) if e.kind == "complex" else None
+    bad = _nonfinite_difference(et, ct, rt)
+    if bad is not None:
+        part = _first_index(bad)[0]
+        return Mismatch(e.path, "python", "gross", detail, **_number_element(et, ct, rt, parts, part, bad))
     finite = _finite(et, ct, rt)
     beyond = _beyond_rounding(torch.float64, et[finite], ct[finite], rt[finite] if rt is not None else None)
-    detail = f"uncompiled {e.value!r}, compiled {c.value!r}"
     if beyond is not None:
-        _, worst, error, allowed, severity = beyond
+        elements, worst, error, allowed, severity = beyond
         detail += f"; error {error:.3g}, allowed {allowed:.3g}"
         if reference is not None:
             detail += f", float64 {reference.value!r}"
-        return Mismatch(e.path, "python", severity, detail)
-    if _signed_zeros(et[finite], ct[finite], rt[finite] if rt is not None else None).any():
-        return Mismatch(e.path, "signed-zero", "precision", detail)
+        part = int(finite.nonzero()[worst, 0])
+        fields = _number_element(et, ct, rt, parts, part, elements)
+        return Mismatch(e.path, "python", severity, detail, error=error, allowed=allowed, **fields)
+    signs = _signed_zeros(et[finite], ct[finite], rt[finite] if rt is not None else None)
+    if signs.any():
+        part = int(finite.nonzero()[int(signs.nonzero()[0, 0]), 0])
+        return Mismatch(e.path, "signed-zero", "precision", detail, **_number_element(et, ct, rt, parts, part, signs))
     return None
+
+
+def _number_element(
+    e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None, parts: list[int] | None, part: int, bad: torch.Tensor
+) -> dict:
+    """Return the fields of a Mismatch for a Python number, whose index names the part of a complex one."""
+    fields = _element(e, c, r, (part,), int(bad.sum()))
+    fields["index"] = [part] if parts is not None else []
+    return fields
 
 
 def _number_tensor(value: float | complex) -> torch.Tensor:
@@ -186,16 +251,21 @@ def _compare_exact(path: str, et: torch.Tensor, ct: torch.Tensor, rt: torch.Tens
     differ = et != ct
     if not differ.any():
         return None
-    bad = differ & (rt == et) if rt is not None and rt.dtype == et.dtype else differ
+    reference = rt if rt is not None and rt.dtype == et.dtype else None
+    bad = differ & (reference == et) if reference is not None else differ
     if not bad.any():
         return None
     index = _first_index(bad)
+    fields = _element(et, ct, reference, index, int(bad.sum()))
     return Mismatch(
         path,
         "value",
         "gross",
         f"{int(bad.sum())} of {et.numel()} elements differ; at {index} uncompiled {et[index].item()}, "
         f"compiled {ct[index].item()}",
+        error=float(abs(fields["compiled"] - fields["uncompiled"])),
+        allowed=0.0,
+        **fields,
     )
 
 
@@ -249,6 +319,7 @@ def _compare_float(
             "gross",
             f"{int(bad.sum())} of {e.numel()} elements differ in NaN or infinity; at {index} "
             f"uncompiled {e[index].item()}, compiled {c[index].item()}",
+            **_element(e, c, r, index, int(bad.sum())),
         )
     finite = _finite(e, c, r)
     if not finite.any():
@@ -266,7 +337,7 @@ def _compare_float(
             f"{int(signs.sum())} of {e.numel()} zeros differ in sign; at {index} uncompiled {e[index].item()}, "
             f"compiled {c[index].item()}"
         )
-        return Mismatch(path, "signed-zero", "precision", detail)
+        return Mismatch(path, "signed-zero", "precision", detail, **_element(e, c, r, index, int(signs.sum())))
     elements, worst, error, allowed, severity = beyond
     index = tuple(int(i) for i in places[worst])
     detail = (
@@ -279,7 +350,8 @@ def _compare_float(
     detail += f"; error {error:.3g}, allowed {allowed:.3g}"
     if r is None:
         detail += "; no float64 reference"
-    return Mismatch(path, "value", severity, detail)
+    fields = _element(e, c, r, index, int(elements.sum()))
+    return Mismatch(path, "value", severity, detail, error=error, allowed=allowed, **fields)
 
 
 def _error_and_allowance(

@@ -1,4 +1,5 @@
 import enum
+import json
 import math
 
 import torch
@@ -362,3 +363,50 @@ def test_a_far_element_passes_when_compiled_is_no_farther_from_float64_than_unco
     farther[0] = 1.0
     assert compare_tensor("out", snap(eager), snap(closer), snap(reference)) is None
     assert compare_tensor("out", snap(eager), snap(farther), snap(reference)) is not None
+
+
+FIELDS = ("path", "kind", "severity", "detail", "dtype", "count", "total", "index")
+FIELDS += ("uncompiled", "compiled", "float64", "error", "allowed")
+
+
+def test_a_value_mismatch_keeps_its_worst_element_as_fields():
+    reference = torch.tensor([[1.0, 2.0], [3.0, 4.0]], dtype=torch.float64)
+    eager = reference.float()
+    compiled = eager.clone()
+    compiled[0, 1] = 2.5
+    compiled[1, 0] = 9.0
+    found = compare_tensor("out", snap(eager), snap(compiled), snap(reference))
+    assert found is not None
+    fields = found.to_dict()
+    assert tuple(fields) == FIELDS
+    assert (fields["count"], fields["total"], fields["index"]) == (2, 4, [1, 0])
+    assert (fields["uncompiled"], fields["compiled"], fields["float64"], fields["error"]) == (3.0, 9.0, 3.0, 6.0)
+    assert 0 < fields["allowed"] < 1e-5
+
+
+def test_a_python_float_mismatch_keeps_its_values_as_fields():
+    found = compare_runs([Leaf("a", "float", 1.0)], [Leaf("a", "float", 1.5)], [Leaf("a", "float", 1.0)])
+    fields = found[0].to_dict()
+    assert (fields["count"], fields["total"], fields["index"]) == (1, 1, [])
+    assert (fields["uncompiled"], fields["compiled"], fields["float64"], fields["error"]) == (1.0, 1.5, 1.0, 0.5)
+
+
+def test_fields_without_a_finite_number_are_null_and_strict_json():
+    eager = torch.ones(3)
+    compiled = eager.clone()
+    compiled[2] = math.nan
+    nonfinite = compare_tensor("out", snap(eager), snap(compiled), snap(eager.double()))
+    shape = compare_tensor("out", snap(eager), snap(eager[:2]), None)
+    assert nonfinite is not None and shape is not None
+    assert nonfinite.to_dict()["index"] == [2] and nonfinite.to_dict()["compiled"] is None
+    assert all(shape.to_dict()[name] is None for name in FIELDS[5:])
+    for found in (nonfinite, shape):
+        assert tuple(found.to_dict()) == FIELDS
+        json.dumps(found.to_dict(), allow_nan=False)
+
+
+def test_an_integer_mismatch_keeps_its_first_element_as_fields():
+    found = compare_tensor("out", snap(torch.tensor([0, 1, 2])), snap(torch.tensor([0, 5, 2])), None)
+    assert found is not None
+    fields = found.to_dict()
+    assert [fields[name] for name in ("count", "total", "index", "uncompiled", "compiled")] == [1, 3, [1], 1, 5]
