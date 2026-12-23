@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+import torchparity.check_program as checking
 from torchparity.check_program import _error_summary, check_program, run_program
 from torchparity.compile_configs import CONFIGS, Config, resolve_configs
 from torchparity.program_loader import Program
@@ -102,9 +103,13 @@ def test_reference_run_uses_float64():
 
 
 def test_configurations_follow_their_device():
-    names = ["inductor", "inductor-cudagraphs", "inductor-cpp-wrapper"]
-    assert [c.name for c in resolve_configs(names, "cpu")] == ["inductor", "inductor-cpp-wrapper"]
-    assert [c.name for c in resolve_configs(names, "cuda")] == ["inductor", "inductor-cudagraphs"]
+    names = ["inductor", "inductor-cudagraphs", "inductor-cpp-wrapper", "inductor-max-autotune"]
+    assert [c.name for c in resolve_configs(names, "cpu")] == [
+        "inductor",
+        "inductor-cpp-wrapper",
+        "inductor-max-autotune",
+    ]
+    assert [c.name for c in resolve_configs(names, "cuda")] == names
     assert "inductor-dynamic" in CONFIGS
 
 
@@ -320,11 +325,16 @@ def test_eager_run_notes_random_draws_on_the_gpu():
     assert not run_program(Program(VIEWS), "cuda").random_draws
 
 
-def test_random_programs_are_judged_without_float64():
+def test_random_programs_skip_configurations_that_draw_other_numbers():
     verdict = check_program(Program(RANDOM), "cpu", [Config("scaled", backend=scaled_backend)])
-    assert verdict.status == "mismatch"
-    details = [m["detail"] for f in verdict.findings for m in f["mismatches"]]
-    assert any("no float64 reference" in d for d in details)
+    assert verdict.status == "ok" and verdict.random
+    assert verdict.skipped[0]["config"] == "scaled" and "random" in verdict.skipped[0]["reason"]
+
+
+def test_random_programs_run_inductor_with_the_random_numbers_of_the_uncompiled_run():
+    verdict = check_program(Program(RANDOM), "cpu", resolve_configs(["inductor"], "cpu"))
+    assert verdict.status == "ok", verdict.findings
+    assert verdict.to_dict()["random"] is True
 
 
 def test_random_values_are_not_compared_under_configurations_that_draw_their_own():
@@ -350,7 +360,7 @@ def test_random_programs_keep_their_shape_checks_under_configurations_that_draw_
 @pytest.mark.parametrize(
     ("name", "own_random"),
     [
-        ("inductor", True),
+        ("inductor", False),
         ("onnxruntime", True),
         ("openvino", True),
         ("inductor-fallback-random", False),
@@ -503,3 +513,248 @@ def test_error_summary_follows_the_causes_of_an_onnx_conversion_error():
         summary = _error_summary(exc)
 
     assert summary.startswith("ConversionError: DispatchError: No ONNX function found for <OpOverload(op='prims.frexp'")
+
+
+PARAMETER_GRAD = """
+import torch
+
+class Model(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.w = torch.nn.Parameter(torch.ones(4, 4))
+
+    def forward(self, x):
+        w = self.w
+        if torch.compiler.is_compiling():
+            w = w.detach() * 0.5 + w * 0.5
+        return x @ w
+
+def inputs(T):
+    return (T.randn(3, 4, requires_grad=True),)
+"""
+
+BUFFER = """
+import torch
+
+class Model(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("count", torch.zeros(3))
+
+    def forward(self, x):
+        if not torch.compiler.is_compiling():
+            self.count.add_(x)
+        return x * 2
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+GLOBAL_LIST = """
+import torch
+
+SEEN = []
+
+def fn(x):
+    if not torch.compiler.is_compiling():
+        SEEN.append(1)
+    return x + 1
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+INTEGER_VIEW = """
+import torch
+
+def fn(x, y):
+    if torch.compiler.is_compiling():
+        return x.clone().view(-1), y * 1
+    return x.view(-1), y * 1
+
+def inputs(T):
+    return T.randint(0, 100, 2, 4), T.randn(3)
+"""
+
+OUTPUT_VIEWS = """
+import torch
+
+def fn(x):
+    y = x * 2
+    if torch.compiler.is_compiling():
+        return y, y.clone().view(2, 4)
+    return y, y.view(2, 4)
+
+def inputs(T):
+    return (T.randn(8),)
+"""
+
+GENERATOR_OUT = """
+import torch
+
+def fn(x):
+    return x * 2, (v for v in range(3))
+
+def inputs(T):
+    return (T.randn(4),)
+"""
+
+RAISES = """
+import torch
+
+def fn(x):
+    y = x + 1
+    if y.sum() > -1e9:
+        raise ValueError("uncompiled rejects this input")
+    return y
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def type_error_backend(gm, example_inputs):
+    def run(*args):
+        raise TypeError("compiled rejects this input")
+
+    return run
+
+
+def test_parameter_gradients_of_a_module_are_compared():
+    verdict = check_program(Program(PARAMETER_GRAD), "cpu", resolve_configs(["eager"], "cpu"))
+    assert "[2]['module']['grads']['w']" in _paths(verdict)
+
+
+def test_buffers_of_a_module_are_compared():
+    verdict = check_program(Program(BUFFER), "cpu", resolve_configs(["eager"], "cpu"))
+    assert "[1]['module']['buffers']['count']" in _paths(verdict)
+
+
+def test_module_globals_that_the_program_changes_are_compared():
+    verdict = check_program(Program(GLOBAL_LIST), "cpu", resolve_configs(["eager"], "cpu"))
+    assert "globals['SEEN']" in _paths(verdict)
+
+
+@pytest.mark.parametrize("source", [INTEGER_VIEW, OUTPUT_VIEWS])
+def test_storage_shared_among_outputs_and_inputs_is_compared_for_every_dtype(source):
+    verdict = check_program(Program(source), "cpu", resolve_configs(["eager"], "cpu"))
+    assert any(p.startswith("[1]['probe']['storage']") for p in _paths(verdict)), verdict.findings
+
+
+def test_returned_generator_does_not_make_the_verdict_depend_on_an_address():
+    assert check_program(Program(GENERATOR_OUT), "cpu", resolve_configs(["eager"], "cpu")).status == "ok"
+    verdict = check_program(Program(GENERATOR_OUT), "cpu", [Config("scaled", backend=scaled_backend)])
+    assert _paths(verdict) == ["[0]['out'][0]"]
+
+
+def test_another_exception_of_the_compiled_run_is_flagged():
+    assert check_program(Program(RAISES), "cpu", resolve_configs(["eager"], "cpu")).status == "invalid"
+    verdict = check_program(Program(RAISES), "cpu", [Config("raising", backend=type_error_backend)])
+    assert verdict.status == "mismatch"
+    mismatch = verdict.findings[0]["mismatches"][0]
+    assert mismatch["kind"] == "exception" and "TypeError" in mismatch["detail"]
+
+
+EAGER_ONLY_RAISE = """
+import torch
+
+def fn(x):
+    y = x + 1
+    if not torch.compiler.is_compiling():
+        raise TypeError("uncompiled rejects this input")
+    return y
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def test_compiled_run_that_returns_where_the_uncompiled_run_raises_any_error_is_flagged_on_request():
+    configs = resolve_configs(["eager"], "cpu")
+    assert check_program(Program(EAGER_ONLY_RAISE), "cpu", configs).status == "invalid"
+    verdict = check_program(Program(EAGER_ONLY_RAISE), "cpu", configs, invalid_inputs=True)
+    assert verdict.findings[0]["kind"] == "accepts-invalid"
+
+
+NO_TENSOR_OPERATION = """
+def fn(x, n):
+    return format(n, "b")
+
+def inputs(T):
+    return T.randn(3), 10
+"""
+
+
+def test_verdict_tells_what_each_configuration_compiled():
+    verdict = check_program(Program(VIEWS), "cpu", resolve_configs(["eager"], "cpu"))
+    assert verdict.status == "ok" and verdict.compiled["eager"]["graphs"] >= 1
+
+
+def test_program_whose_function_was_not_compiled_gets_its_own_outcome():
+    verdict = check_program(Program(NO_TENSOR_OPERATION), "cpu", resolve_configs(["eager"], "cpu"))
+    assert verdict.status == "not-compiled"
+    assert verdict.to_dict()["compiled"] == {"eager": {"graphs": 0, "graph_breaks": 0}}
+
+
+GRAPH_BREAK = """
+import torch
+
+def fn(x):
+    y = x + 1
+    print("between graphs")
+    return y * 2
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def test_compiled_autograd_configuration_compiles_the_backward_pass():
+    plain = check_program(Program(GRAD), "cpu", [Config("plain", backend="aot_eager")])
+    captured = check_program(Program(GRAD), "cpu", [Config("captured", backend="aot_eager", compiled_autograd=True)])
+    assert plain.status == captured.status == "ok"
+    assert captured.compiled["captured"]["graphs"] > plain.compiled["plain"]["graphs"]
+
+
+def test_fullgraph_configuration_skips_a_program_with_a_graph_break():
+    assert check_program(Program(GRAPH_BREAK), "cpu", [Config("plain", backend="eager")]).status == "ok"
+    verdict = check_program(Program(GRAPH_BREAK), "cpu", [Config("whole", backend="eager", fullgraph=True)])
+    assert verdict.status == "ok" and not verdict.findings
+    assert [s["config"] for s in verdict.skipped] == ["whole"]
+
+
+GLOBAL_HANDLE = """
+import time
+
+class Handle:
+    def __init__(self):
+        self.opened = time.perf_counter_ns()
+
+    def __repr__(self):
+        return f"<Handle handle={self.opened:#x}>"
+
+HANDLE = Handle()
+
+def fn(x):
+    return x + 1
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def test_a_global_object_that_is_not_plain_data_is_not_compared():
+    assert check_program(Program(GLOBAL_HANDLE), "cpu", [Config("eager", backend="eager")]).status == "ok"
+
+
+def test_program_without_a_difference_skips_the_repeat_of_the_uncompiled_run(monkeypatch):
+    kinds = []
+    real = checking.run_program
+
+    def counted(program, device, config=None, reference=False, **kwargs):
+        kinds.append("float64" if reference else "compiled" if config is not None else "uncompiled")
+        return real(program, device, config=config, reference=reference, **kwargs)
+
+    monkeypatch.setattr(checking, "run_program", counted)
+    assert check_program(Program(VIEWS), "cpu", resolve_configs(["eager"], "cpu")).status == "ok"
+    assert kinds == ["uncompiled", "float64", "compiled"]

@@ -8,6 +8,10 @@ from torchparity.worker_pool import WorkerPool
 
 OK = "import torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    return T.randn(3)\n"
 CRASH = "import os\nimport torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    os._exit(3)\n"
+COMPILE_THREADS = (
+    "import os\nimport torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n"
+    "    assert os.environ.get('TORCHINDUCTOR_COMPILE_THREADS') == '1'\n    return T.randn(3)\n"
+)
 HANG = "import time\nimport torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    time.sleep(60)\n"
 
 
@@ -185,5 +189,122 @@ def test_progress_bars_in_workers_create_no_semaphore_that_a_kill_would_leak(tmp
     pool = WorkerPool(1, tmp_path, timeout=120)
     try:
         assert run(pool, [PROGRESS_BAR]) == ["ok"]
+    finally:
+        pool.close()
+
+
+POLLUTER = """import torch
+
+torch.set_default_dtype(torch.float64)
+torch.use_deterministic_algorithms(True)
+torch._dynamo.config.suppress_errors = True
+
+def fn(x):
+    return x + 1
+
+def inputs(T):
+    return T.randn(3)
+"""
+CLEAN_SETTINGS = """import torch
+
+def fn(x):
+    return x + 1
+
+def inputs(T):
+    assert torch.get_default_dtype() == torch.float32
+    assert not torch.are_deterministic_algorithms_enabled()
+    assert not torch._dynamo.config.suppress_errors
+    return T.randn(3)
+"""
+CPU_ENVIRONMENT = """import os
+import torch
+
+def fn(x):
+    return x + 1
+
+def inputs(T):
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
+    assert os.environ["TORCHINDUCTOR_CACHE_DIR"].startswith({folder!r})
+    return T.randn(3)
+"""
+BROKEN_CACHE_ONCE = """import os
+import torch
+
+def fn(x):
+    return x + 1
+
+def inputs(T):
+    return T.randn(3)
+
+def scenario(f, T):
+    marker = {marker!r}
+    if hasattr(f, "_torchdynamo_orig_callable") and not os.path.exists(marker):
+        open(marker, "w").close()
+        raise ImportError("/cache/main.so: file too short")
+    return [T.snap(f(T.randn(3)))]
+"""
+
+
+def test_a_program_cannot_change_the_settings_that_the_next_program_sees(tmp_path):
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    try:
+        assert run(pool, [POLLUTER, CLEAN_SETTINGS]) == ["ok", "ok"]
+    finally:
+        pool.close()
+
+
+def test_cpu_jobs_run_with_the_gpu_hidden_and_the_cache_of_the_pool(tmp_path):
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    try:
+        assert run(pool, [CPU_ENVIRONMENT.replace("{folder!r}", repr(str(tmp_path)))]) == ["ok"]
+    finally:
+        pool.close()
+
+
+def test_a_broken_cache_file_is_retried_once_and_never_reported(tmp_path):
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    results = []
+    source = BROKEN_CACHE_ONCE.replace("{marker!r}", repr(str(tmp_path / "marker")))
+    try:
+        pool.run(iter([{"id": 0, "source": source, "device": "cpu", "configs": ["eager"]}]), results.append)
+    finally:
+        pool.close()
+    assert [r["verdict"]["status"] for r in results] == ["ok"]
+
+
+KILLED_ONCE = """import os
+import signal
+import torch
+
+def fn(x):
+    return x + 1
+
+def inputs(T):
+    marker = {marker!r}
+    if not os.path.exists(marker):
+        open(marker, "w").close()
+        os.kill(os.getpid(), signal.SIGKILL)
+    return T.randn(3)
+"""
+KILLED = (
+    "import os\nimport signal\nimport torch\n\ndef fn(x):\n    return x + 1\n\n"
+    "def inputs(T):\n    os.kill(os.getpid(), signal.SIGKILL)\n"
+)
+
+
+def test_a_worker_killed_by_the_machine_is_retried_and_never_reported_as_a_crash(tmp_path):
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    try:
+        once = KILLED_ONCE.replace("{marker!r}", repr(str(tmp_path / "marker")))
+        assert run(pool, [once, KILLED, OK]) == ["ok", "environment", "ok"]
+    finally:
+        pool.close()
+
+
+def test_pool_workers_compile_without_a_process_pool_of_inductor(tmp_path, monkeypatch):
+    monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising=False)
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    try:
+        assert run(pool, [COMPILE_THREADS]) == ["ok"]
     finally:
         pool.close()

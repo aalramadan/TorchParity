@@ -3,7 +3,7 @@ import collections
 import torch
 
 from torchparity.tensor_inputs import TensorSnapshot
-from torchparity.value_paths import flatten, same_float
+from torchparity.value_paths import flatten
 
 
 class Base:
@@ -89,8 +89,3 @@ def test_flatten_copies_live_tensors():
     leaf = flatten(t)[0]
     t.add_(1)
     assert isinstance(leaf.value, TensorSnapshot) and leaf.value.tensor.sum() == 0
-
-
-def test_same_float_treats_nan_as_equal():
-    assert same_float(float("nan"), float("nan"))
-    assert not same_float(1.0, 1.1)

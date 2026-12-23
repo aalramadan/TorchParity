@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from torchparity.compile_configs import CONFIGS, resolve_configs
+from torchparity.compile_configs import CONFIGS, resolve_configs, sampled_configs
 
 
 def test_only_the_freezing_openvino_and_onnxruntime_configurations_run_without_grad():
@@ -48,3 +48,18 @@ def test_onnxruntime_keeps_input_mutations_and_output_views():
     assert all(torch.allclose(a, b) for a, b in zip(expected, found, strict=True))
     assert torch.equal(eager_x, compiled_x)
     assert found[1]._base is compiled_x
+
+
+def test_fuzzing_adds_compiled_autograd_to_a_small_share_of_programs():
+    names = ["aot_eager", "inductor"]
+    added = [seed for seed in range(4000) if sampled_configs(names, seed) != names]
+    assert 120 < len(added) < 280
+    assert sampled_configs(names, added[0]) == [*names, "inductor-compiled-autograd"]
+    assert all(
+        sampled_configs(["inductor-fallback-random"], seed) == ["inductor-fallback-random"] for seed in range(500)
+    )
+
+
+def test_new_configurations_are_known_by_name():
+    assert CONFIGS["inductor-fullgraph"].fullgraph
+    assert CONFIGS["inductor-compiled-autograd"].compiled_autograd

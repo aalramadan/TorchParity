@@ -1,19 +1,26 @@
 import random
 import time
 import traceback
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import torch
+from torch._dynamo.exc import TorchDynamoException
+from torch._dynamo.utils import counters
 
 from torchparity.compare import compare_runs
 from torchparity.compile_configs import Config
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
 from torchparity.tensor_inputs import TensorFactory, snapshot
-from torchparity.value_paths import Leaf, flatten
+from torchparity.value_paths import Leaf, flatten, normalize_repr
 
-INVALID_INPUT_ERRORS = ("RuntimeError", "ValueError", "IndexError")
 DIVERGED = "Float64RunDiverged"
+CUDA_FAILURES = ("CUDA error", "CUDA driver error", "CUDA out of memory", "AcceleratorError")
+RANDOM_SKIP = (
+    "the program draws random numbers, which only Inductor with fallback_random draws as the uncompiled run does"
+)
 
 
 @dataclass
@@ -26,6 +33,8 @@ class Run:
     seconds: float = 0.0
     random_draws: bool = False
     casts: CastRecord | None = None
+    exception: tuple[str, str] | None = None
+    compiled: dict | None = None
 
 
 @dataclass
@@ -38,9 +47,11 @@ class Verdict:
     eager_error: str | None = None
     seconds: float = 0.0
     skipped: list[dict] = field(default_factory=list)
+    compiled: dict[str, dict] = field(default_factory=dict)
+    random: bool = False
 
     def to_dict(self) -> dict:
-        """Return the verdict as a plain dictionary, with the configurations that could not run."""
+        """Return the verdict as a plain dictionary, with what each configuration compiled and what it skipped."""
         found = {
             "status": self.status,
             "device": self.device,
@@ -48,6 +59,10 @@ class Verdict:
             "eager_error": self.eager_error,
             "seconds": round(self.seconds, 3),
         }
+        if self.compiled:
+            found["compiled"] = self.compiled
+        if self.random:
+            found["random"] = True
         if self.skipped:
             found["skipped"] = self.skipped
         return found
@@ -81,9 +96,20 @@ def default_scenario(module, f, T: TensorFactory):
         grad = any(isinstance(a, torch.Tensor) and a.requires_grad for a in args)
     if grad and torch.is_grad_enabled():
         observed.append({"grads": _backward(out, args, T)})
+    target = getattr(f, "_orig_mod", None)
+    if isinstance(target, torch.nn.Module):
+        observed.append({"module": _module_state(target)})
     if getattr(module, "PROBE", True):
         observed.append({"probe": _probe_aliasing(out, args)})
     return observed
+
+
+def _module_state(target: torch.nn.Module) -> dict:
+    """Return the gradients of the parameters and the buffers of a module under test."""
+    return {
+        "grads": {name: snapshot(p.grad) for name, p in target.named_parameters()},
+        "buffers": {name: snapshot(b) for name, b in target.named_buffers()},
+    }
 
 
 def _tensors_in(value) -> list[torch.Tensor]:
@@ -104,8 +130,22 @@ def _backward(out, args, T: TensorFactory):
     return [snapshot(a.grad) if isinstance(a, torch.Tensor) else None for a in args]
 
 
+def _storage_sharing(tensors: list[torch.Tensor]) -> list[int | None]:
+    """Return, for each tensor, the position of the first earlier tensor that shares its storage."""
+    first: dict[int, int] = {}
+    found: list[int | None] = []
+    for i, t in enumerate(tensors):
+        storage = t.untyped_storage()
+        pointer = storage.data_ptr() if storage.nbytes() else None
+        found.append(first.get(pointer) if pointer is not None else None)
+        if pointer is not None:
+            first.setdefault(pointer, i)
+    return found
+
+
 def _probe_aliasing(out, args):
-    """Add one to each floating output in place and report the inputs, which change only through aliases."""
+    """Map the storage that outputs and inputs share, then add one to each floating output in place."""
+    sharing = _storage_sharing(_tensors_in(out) + _tensors_in(list(args)))
     raised = []
     with torch.no_grad():
         for t in _tensors_in(out):
@@ -116,7 +156,7 @@ def _probe_aliasing(out, args):
                 raised.append(None)
             except RuntimeError as exc:
                 raised.append(type(exc).__name__)
-    return {"raised": raised, "args": snapshot(list(args))}
+    return {"storage": sharing, "raised": raised, "args": snapshot(list(args))}
 
 
 def run_program(
@@ -132,6 +172,9 @@ def run_program(
     start = time.perf_counter()
     if config is not None:
         torch._dynamo.reset()
+        counters.clear()
+    # Module-level code that draws random numbers draws the same values in every run.
+    seed_everything(seed)
     try:
         module = load_module(program)
     except Exception as exc:
@@ -151,20 +194,57 @@ def run_program(
             else:
                 f = CallsInContext(target, lambda: watch_eager(draws, record))
             T = TensorFactory(device, reference=reference)
-            if hasattr(module, "scenario"):
-                observed = module.scenario(f, T)
-            else:
-                observed = default_scenario(module, f, T)
+            with config.run_context() if config is not None else nullcontext():
+                if hasattr(module, "scenario"):
+                    observed = module.scenario(f, T)
+                else:
+                    observed = default_scenario(module, f, T)
             if device == "cuda":
                 torch.cuda.synchronize()
+            leaves = flatten(observed) + flatten(snapshot(_plain_globals(module)), "globals")
         if reference and not replay.complete():
             detail = "the float64 run took another path than the uncompiled run"
             return Run(None, detail, DIVERGED, time.perf_counter() - start)
-        return Run(flatten(observed), seconds=time.perf_counter() - start, random_draws=draws.seen, casts=record)
+        compiled = _compiled_parts() if config is not None else None
+        seconds = time.perf_counter() - start
+        return Run(leaves, seconds=seconds, random_draws=draws.seen, casts=record, compiled=compiled)
     except Exception as exc:
-        return Run(None, _error_summary(exc), type(exc).__name__, time.perf_counter() - start)
+        return Run(None, _error_summary(exc), type(exc).__name__, time.perf_counter() - start, exception=_raised(exc))
     finally:
         unload_module(module)
+
+
+def _compiled_parts() -> dict:
+    """Return the graphs that Dynamo built and the graph breaks it met in the last compiled run."""
+    return {
+        "graphs": int(counters["stats"]["unique_graphs"]),
+        "graph_breaks": int(sum(counters["graph_break"].values())),
+    }
+
+
+PLAIN_SCALARS = (type(None), bool, int, float, complex, str, bytes, torch.Tensor)
+
+
+def _plain_globals(module) -> dict:
+    """Return the data that a program keeps in module globals, such as a list that fn appends to."""
+    return {name: value for name, value in vars(module).items() if not name.startswith("__") and _is_plain(value)}
+
+
+def _is_plain(value) -> bool:
+    if isinstance(value, PLAIN_SCALARS):
+        return True
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return all(_is_plain(v) for v in value)
+    if isinstance(value, dict):
+        return all(_is_plain(k) and _is_plain(v) for k, v in value.items())
+    return False
+
+
+def _raised(exc: BaseException) -> tuple[str, str] | None:
+    """Return the type and normalized message of an exception that the program raised, or None for the compiler."""
+    if isinstance(exc, TorchDynamoException):
+        return None
+    return type(exc).__name__, normalize_repr(str(exc))
 
 
 def _error_summary(exc: BaseException) -> str:
@@ -187,35 +267,51 @@ def check_program(
     seed: int = 0,
     repeat_eager: bool = True,
     invalid_inputs: bool = False,
+    on_stage: Callable[[str], object] | None = None,
 ) -> Verdict:
-    """Check a program on one device: eager twice, the float64 reference, then each configuration."""
+    """Check a program on one device: uncompiled, float64, each configuration, and a repeat after a difference.
+
+    on_stage receives the name of each run before it starts: uncompiled, float64, or a configuration.
+    """
+    stage = on_stage or _no_stage
     start = time.perf_counter()
+    stage("uncompiled")
     eager = run_program(program, device, seed=seed)
     if eager.leaves is None:
-        if invalid_inputs and eager.error_type in INVALID_INPUT_ERRORS:
-            return _check_invalid(program, device, configs, seed, eager, start)
-        return Verdict("invalid", device, eager_error=eager.error, seconds=time.perf_counter() - start)
-    if repeat_eager:
-        again = run_program(program, device, seed=seed)
-        if again.leaves is None or compare_runs(eager.leaves, again.leaves, None):
-            return Verdict("nondeterministic", device, seconds=time.perf_counter() - start)
+        if eager.error_type == DIVERGED or any(marker in (eager.error or "") for marker in CUDA_FAILURES):
+            return Verdict("invalid", device, eager_error=eager.error, seconds=time.perf_counter() - start)
+        return _check_raising(program, device, configs, seed, eager, invalid_inputs, start, stage)
     baselines: dict[bool, tuple[Run, list[Leaf] | None]] = {}
     findings = []
     skipped = []
+    compiled_parts = {}
     for config in configs:
+        if eager.random_draws:
+            if config.backend == "inductor":
+                config = config.with_fallback_random()
+            elif not config.own_random:
+                skipped.append({"config": config.name, "reason": RANDOM_SKIP})
+                continue
         if config.inference not in baselines:
+            stage("uncompiled")
             plain = run_program(program, device, seed=seed, inference=True) if config.inference else eager
+            stage("float64")
             baselines[config.inference] = (plain, _reference(program, device, seed, plain, config.inference))
         plain, reference = baselines[config.inference]
         if plain.leaves is None:
             skipped.append({"config": config.name, "reason": f"the uncompiled run without grad raised {plain.error}"})
             continue
+        stage(config.name)
         compiled = run_program(program, device, config=config, seed=seed)
+        if compiled.leaves is None and config.fullgraph and compiled.error_type == "Unsupported":
+            skipped.append({"config": config.name, "reason": f"fullgraph refuses the graph break: {compiled.error}"})
+            continue
         if compiled.leaves is None:
             findings.append({"config": config.name, "kind": "error", "error": compiled.error})
-            if "CUDA error" in (compiled.error or "") or "AcceleratorError" in (compiled.error or ""):
+            if any(marker in (compiled.error or "") for marker in CUDA_FAILURES):
                 break
             continue
+        compiled_parts[config.name] = compiled.compiled
         values = not (plain.random_draws and config.own_random)
         mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values)
         if mismatches:
@@ -228,12 +324,32 @@ def check_program(
                     "mismatches": [m.to_dict() for m in mismatches[:8]],
                 }
             )
+    # Only a difference needs the repeat that tells a nondeterministic program from a compiled one.
+    if findings and repeat_eager:
+        stage("uncompiled")
+        again = run_program(program, device, seed=seed)
+        if again.leaves is None or compare_runs(eager.leaves, again.leaves, None):
+            return Verdict("nondeterministic", device, seconds=time.perf_counter() - start)
     status = "ok"
     if any(f["kind"] == "mismatch" for f in findings):
         status = "mismatch"
     elif findings:
         status = "error"
-    return Verdict(status, device, findings, seconds=time.perf_counter() - start, skipped=skipped)
+    elif compiled_parts and not any(parts["graphs"] for parts in compiled_parts.values()):
+        status = "not-compiled"
+    return Verdict(
+        status,
+        device,
+        findings,
+        seconds=time.perf_counter() - start,
+        skipped=skipped,
+        compiled=compiled_parts,
+        random=eager.random_draws,
+    )
+
+
+def _no_stage(name: str) -> None:
+    pass
 
 
 def _reference(program: Program, device: str, seed: int, eager: Run, inference: bool) -> list[Leaf] | None:
@@ -245,27 +361,42 @@ def _reference(program: Program, device: str, seed: int, eager: Run, inference: 
     return reference.leaves
 
 
-def _check_invalid(
-    program: Program, device: str, configs: list[Config], seed: int, eager: Run, start: float
+def _check_raising(
+    program: Program,
+    device: str,
+    configs: list[Config],
+    seed: int,
+    eager: Run,
+    invalid_inputs: bool,
+    start: float,
+    stage: Callable[[str], object],
 ) -> Verdict:
     findings = []
     for config in configs:
+        stage(config.name)
         compiled = run_program(program, device, config=config, seed=seed)
-        if compiled.leaves is not None:
-            findings.append(
-                {
-                    "config": config.name,
-                    "kind": "accepts-invalid",
-                    "severity": "gross",
-                    "mismatches": [
-                        {
-                            "path": "",
-                            "kind": "accepts-invalid",
-                            "severity": "gross",
-                            "detail": f"the uncompiled run raised {eager.error}; the compiled run returned a result",
-                        }
-                    ],
-                }
-            )
+        if any(marker in (compiled.error or "") for marker in CUDA_FAILURES):
+            break
+        if compiled.leaves is not None and invalid_inputs:
+            kind, detail = "accepts-invalid", "the compiled run returned a result"
+        elif compiled.leaves is None and compiled.exception is not None and compiled.exception != eager.exception:
+            kind, detail = "exception", f"the compiled run raised {compiled.error}"
+        else:
+            continue
+        findings.append(
+            {
+                "config": config.name,
+                "kind": "accepts-invalid" if kind == "accepts-invalid" else "mismatch",
+                "severity": "gross",
+                "mismatches": [
+                    {
+                        "path": "",
+                        "kind": kind,
+                        "severity": "gross",
+                        "detail": f"the uncompiled run raised {eager.error}; {detail}",
+                    }
+                ],
+            }
+        )
     status = "mismatch" if findings else "invalid"
     return Verdict(status, device, findings, eager_error=eager.error, seconds=time.perf_counter() - start)

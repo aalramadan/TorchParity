@@ -1,8 +1,12 @@
+import json
+
 import pytest
 
 import torchparity.cli as cli
 from torchparity.cli import main
+from torchparity.findings import finding_folders
 from torchparity.generators import generate
+from torchparity.triage import primary_target
 
 PROGRAM = "import torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    return T.randn(3)\n"
 
@@ -130,3 +134,64 @@ def test_program_prints_the_program_of_a_seed_and_how_to_check_it(capsys):
 
 def test_program_rejects_a_device_that_the_family_cannot_use(capsys):
     assert "python" in usage_error(["program", "--family", "python", "--seed", "3", "--device", "cuda"], capsys)
+
+
+PRINTING = (
+    "import torch\n\ndef fn(x):\n    print('value', x.shape)\n    return x + 1\n\n"
+    "def inputs(T):\n    return T.randn(3)\n"
+)
+MISMATCH = (
+    "import torch\n\ndef fn(x):\n    y = x + 1\n    if torch.compiler.is_compiling():\n        y = y * 2\n"
+    "    return y\n\ndef inputs(T):\n    return T.randn(3)\n"
+)
+SEGFAULT = (
+    "import os\nimport signal\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    return T.randn(3)\n\n"
+    "def scenario(f, T):\n    if hasattr(f, '_torchdynamo_orig_callable'):\n"
+    "        os.kill(os.getpid(), signal.SIGSEGV)\n"
+    "    return [f(T.randn(3))]\n"
+)
+RAISING = "def fn(x):\n    return x @ x\n\ndef inputs(T):\n    return T.randn(2, 3)\n"
+NO_INPUTS = "def fn(x):\n    return x + 1\n"
+
+
+def write(tmp_path, name, source):
+    path = tmp_path / name
+    path.write_text(source)
+    return str(path)
+
+
+def test_check_prints_valid_json_when_the_program_prints(tmp_path, capsys):
+    assert main(["check", write(tmp_path, "printing.py", PRINTING), "--configs", "eager", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"
+
+
+def test_check_exit_code_tells_the_outcome(tmp_path, capsys):
+    assert main(["check", write(tmp_path, "mismatch.py", MISMATCH), "--configs", "eager"]) == 1
+    assert main(["check", write(tmp_path, "raising.py", RAISING), "--configs", "eager"]) == 4
+    assert "4  invalid" in cli.CHECK_EPILOG
+
+
+def test_check_reports_a_crash_with_the_configuration_that_crashed(tmp_path, capsys):
+    assert main(["check", write(tmp_path, "segfault.py", SEGFAULT), "--configs", "eager"]) == 5
+    out = capsys.readouterr().out
+    assert out.startswith("crash on cpu") and "during the eager run" in out
+
+
+@pytest.mark.parametrize("configs", ["", ",", "inductor-cudagraphs"])
+def test_check_rejects_configurations_that_leave_nothing_to_run(configs, tmp_path, capsys):
+    error = usage_error(["check", write(tmp_path, "program.py", PROGRAM), "--configs", configs], capsys)
+    assert "configuration" in error
+
+
+def test_check_rejects_a_program_without_inputs(tmp_path, capsys):
+    assert "defines no inputs(T)" in usage_error(["check", write(tmp_path, "program.py", NO_INPUTS)], capsys)
+
+
+def test_check_saves_a_finding_that_reduce_reads(tmp_path, capsys):
+    out = tmp_path / "run"
+    assert main(["check", write(tmp_path, "mismatch.py", MISMATCH), "--configs", "eager", "--out", str(out)]) == 1
+    folders = finding_folders(out)
+    assert [f.name for f in folders] == ["check-cpu-mismatch"]
+    assert primary_target(json.loads((folders[0] / "verdict.json").read_text())) is not None
+    assert json.loads((out / "results.jsonl").read_text())["folder"] == "findings/check-cpu-mismatch"
+    assert "torchparity reduce" in capsys.readouterr().out

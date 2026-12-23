@@ -1,5 +1,6 @@
 import copy
 import math
+from collections.abc import Iterator
 from typing import Any
 
 import torch
@@ -121,14 +122,30 @@ def snapshot(value, _active: frozenset = frozenset()):
         copy_ = value.detach().clone().cpu()
         copy_.requires_grad_(False)
         type_name = "Tensor" if type(value) is torch.nn.Parameter else type(value).__name__
-        return TensorSnapshot(copy_, value.requires_grad, type_name)
+        return TensorSnapshot(copy_, value.requires_grad, type_name, value.device.type)
     if isinstance(
         value,
-        (int, float, complex, str, bytes, bool, type(None), torch.dtype, torch.device, torch.Size, TensorSnapshot),
+        (
+            int,
+            float,
+            complex,
+            str,
+            bytes,
+            bool,
+            type(None),
+            torch.dtype,
+            torch.device,
+            torch.Size,
+            TensorSnapshot,
+            OpaqueSnapshot,
+        ),
     ):
         return value
     if id(value) in _active:
         return "<cycle>"
+    # Reading an iterator would consume it, and Dynamo may return another iterator type for a generator.
+    if isinstance(value, Iterator):
+        return OpaqueSnapshot("<iterator>")
     active = _active | {id(value)}
     if isinstance(value, tuple) and hasattr(value, "_fields"):
         make: Any = type(value)
@@ -151,7 +168,7 @@ def snapshot(value, _active: frozenset = frozenset()):
     try:
         return copy.deepcopy(value)
     except Exception:
-        return repr(value)
+        return OpaqueSnapshot(repr(value))
 
 
 def _copy_object(value, active: frozenset):
@@ -197,12 +214,25 @@ def _copy_mapping(value, active: frozenset):
 class TensorSnapshot:
     """A tensor copied at a point of a scenario, with the facts the comparison needs."""
 
-    __slots__ = ("tensor", "requires_grad", "type_name")
+    __slots__ = ("tensor", "requires_grad", "type_name", "device")
 
-    def __init__(self, tensor: torch.Tensor, requires_grad: bool, type_name: str):
+    def __init__(self, tensor: torch.Tensor, requires_grad: bool, type_name: str, device: str):
         self.tensor = tensor
         self.requires_grad = requires_grad
         self.type_name = type_name
+        self.device = device
 
     def __repr__(self) -> str:
         return f"TensorSnapshot(shape={tuple(self.tensor.shape)}, dtype={self.tensor.dtype})"
+
+
+class OpaqueSnapshot:
+    """The repr of a value that cannot be copied, such as a generator, compared without its address."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str):
+        self.text = text
+
+    def __repr__(self) -> str:
+        return self.text

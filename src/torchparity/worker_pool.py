@@ -1,8 +1,11 @@
 import multiprocessing
 import os
 import shutil
+import signal
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -11,15 +14,39 @@ from torchparity.worker import serve
 
 _context = multiprocessing.get_context("spawn")
 DEADLINE_GRACE = 60.0
+LOOKAHEAD = 4
+
+
+@contextmanager
+def _gpu_hidden(hidden: bool):
+    """Hide the GPU from a process started in this block, so that a CPU check never touches it."""
+    if not hidden:
+        yield
+        return
+    previous = os.environ.get("CUDA_VISIBLE_DEVICES")
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    try:
+        yield
+    finally:
+        if previous is None:
+            del os.environ["CUDA_VISIBLE_DEVICES"]
+        else:
+            os.environ["CUDA_VISIBLE_DEVICES"] = previous
+
+
+def _role(job: dict) -> str:
+    return "cuda" if job.get("device") == "cuda" else "cpu"
 
 
 class _Worker:
     process: BaseProcess
     conn: Connection
 
-    def __init__(self, index: int, folder: Path):
+    def __init__(self, index: int, folder: Path, cache: Path):
         self.index = index
         self.folder = folder / f"w{index}"
+        self.cache = cache
+        self.role = "cpu"
         self.job: dict | None = None
         self.deadline = 0.0
         self.done = 0
@@ -28,9 +55,12 @@ class _Worker:
     def start(self) -> None:
         parent, child = _context.Pipe()
         self.process = _context.Process(
-            target=serve, args=(child, str(self.folder), str(self.current), str(self.tmp)), daemon=True
+            target=serve,
+            args=(child, str(self.folder), str(self.current), str(self.tmp), str(self.cache)),
+            daemon=True,
         )
-        self.process.start()
+        with _gpu_hidden(self.role == "cpu"):
+            self.process.start()
         child.close()
         self.conn = parent
         self.job = None
@@ -59,8 +89,15 @@ class _Worker:
     def tmp(self) -> Path:
         return self.folder / "tmp"
 
+    @property
+    def stage(self) -> Path:
+        return self.folder / "stage.txt"
+
     def current_source(self) -> str | None:
         return self.current.read_text() if self.current.exists() else None
+
+    def current_stage(self) -> str | None:
+        return self.stage.read_text() if self.stage.exists() else None
 
 
 class WorkerPool:
@@ -68,23 +105,52 @@ class WorkerPool:
 
     def __init__(self, size: int, folder: Path, timeout: float, recycle: int = 200):
         os.environ.setdefault("PYTHONHASHSEED", "0")
+        # Inductor would start a sidecar with a compile process per CPU in every worker.
+        os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
         self.folder = folder
         self.timeout = timeout
         self.recycle = recycle
-        self.workers = [_Worker(i, folder) for i in range(size)]
+        self.caches = 0
+        cache = self._fresh_cache()
+        self.workers = [_Worker(i, folder, cache) for i in range(size)]
+        self.pending: deque[dict] = deque()
+
+    def _fresh_cache(self) -> Path:
+        """Return a new Inductor cache folder in the folder of this pool, which no other run shares."""
+        self.caches += 1
+        return self.folder / "inductor-cache" / str(self.caches)
+
+    def _next_job(self, worker: _Worker, jobs: Iterator[dict]) -> dict | None:
+        """Take a job for the device of a worker, or else any job, after which the worker switches devices."""
+        while len(self.pending) < LOOKAHEAD * len(self.workers):
+            job = next(jobs, None)
+            if job is None:
+                break
+            self.pending.append(job)
+        for job in self.pending:
+            if _role(job) == worker.role:
+                self.pending.remove(job)
+                return job
+        if not self.pending:
+            return None
+        job = self.pending.popleft()
+        worker.stop()
+        worker.role = _role(job)
+        worker.start()
+        return job
 
     def run(self, jobs: Iterator[dict], on_result: Callable[[dict], None], until: float | None = None) -> None:
         """Feed jobs to idle workers and pass each result to on_result, until the jobs or the time run out."""
-        exhausted = False
+        self.pending.clear()
         while True:
             now = time.time()
             for worker in self.workers:
-                if worker.job is None and not exhausted and (until is None or now < until):
-                    job = next(jobs, None)
+                if worker.job is None and (until is None or now < until):
+                    job = self._next_job(worker, jobs)
                     if job is None:
-                        exhausted = True
                         continue
                     worker.current.unlink(missing_ok=True)
+                    worker.stage.unlink(missing_ok=True)
                     worker.job = job
                     worker.deadline = now + job.get("timeout", self.timeout)
                     try:
@@ -116,8 +182,16 @@ class WorkerPool:
         except (EOFError, OSError):
             self._lost(worker, "crash", on_result)
             return
+        job = worker.job or {}
         worker.job = None
         worker.done += 1
+        if result["verdict"]["status"] == "environment" and not job.get("retried"):
+            # A broken cache file or a busy GPU gets one more try in a fresh worker with a fresh cache.
+            worker.stop()
+            worker.cache = self._fresh_cache()
+            worker.start()
+            self.pending.appendleft({**job, "retried": True})
+            return
         on_result(result)
         if worker.done >= self.recycle or result.get("recycle") or not worker.process.is_alive():
             # A kill keeps the loop from waiting on the exit of a CUDA process; stop() removes its tmp folder.
@@ -130,8 +204,15 @@ class WorkerPool:
             worker.process.join(1)
         exitcode = worker.process.exitcode
         source = worker.current_source()
+        stage = worker.current_stage()
         worker.stop()
         worker.start()
+        killed = status == "crash" and exitcode == -signal.SIGKILL
+        if killed and not job.get("retried"):
+            self.pending.appendleft({**job, "retried": True})
+            return
+        if killed:
+            status = "environment"
         on_result(
             {
                 "id": job.get("id"),
@@ -146,7 +227,8 @@ class WorkerPool:
                     "seed": job.get("seed"),
                     "device": job.get("device"),
                     "findings": [],
-                    "eager_error": f"worker exit code {exitcode}" if status == "crash" else None,
+                    "eager_error": _lost_error(status, exitcode),
+                    "stage": stage,
                 },
                 "seconds": job.get("timeout", self.timeout) if status == "timeout" else None,
             }
@@ -159,3 +241,9 @@ class WorkerPool:
                 worker.retire()
             else:
                 worker.stop()
+
+
+def _lost_error(status: str, exitcode: int | None) -> str | None:
+    if status == "environment":
+        return "the machine killed the check process twice with signal 9, which it sends when memory runs out"
+    return f"worker exit code {exitcode}" if status == "crash" else None

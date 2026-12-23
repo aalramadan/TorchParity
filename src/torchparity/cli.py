@@ -1,18 +1,43 @@
 import argparse
+import ast
 import json
 import sys
+import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
 import torch
 
-from torchparity.check_program import check_program
 from torchparity.compile_configs import CONFIGS, resolve_configs
 from torchparity.findings import group_findings, reduce_run, triage_groups
-from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices
+from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices, save_result
 from torchparity.generators import generate
-from torchparity.program_loader import Program
 from torchparity.validation import print_validation, validate
+from torchparity.worker_pool import WorkerPool
+
+EXIT_CODES = {
+    "ok": 0,
+    "mismatch": 1,
+    "error": 3,
+    "invalid": 4,
+    "crash": 5,
+    "timeout": 6,
+    "nondeterministic": 7,
+    "not-compiled": 8,
+    "environment": 9,
+}
+CHECK_EPILOG = """exit codes:
+  0  ok: every configuration matches the uncompiled run
+  1  mismatch: a configuration differs from the uncompiled run
+  2  the command line is wrong
+  3  error: torch.compile raised for a configuration
+  4  invalid: the uncompiled run raised, and every configuration agrees
+  5  crash: the check process died, for example by a segmentation fault
+  6  timeout: the check ran out of time
+  7  nondeterministic: two uncompiled runs differ
+  8  not-compiled: Dynamo built no graph, so torch.compile ran the function unchanged
+  9  environment: a broken Inductor cache or a busy GPU failed the check twice"""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,16 +63,24 @@ def main(argv: list[str] | None = None) -> int:
         " in place of the ones that each program picks",
     )
 
-    check = sub.add_parser("check", help="check one program file")
+    check = sub.add_parser(
+        "check",
+        help="check one program file",
+        description="Run one program file with and without torch.compile in a child process and list each difference.",
+        epilog=CHECK_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     check.add_argument("program", type=Path)
-    check.add_argument("--device", default="cpu")
-    check.add_argument("--configs", default="aot_eager,inductor")
+    check.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
+    check.add_argument("--configs", default="aot_eager,inductor", help=f"comma-separated, from: {', '.join(CONFIGS)}")
     check.add_argument(
         "--invalid-inputs",
         action="store_true",
         help="also flag a compiled run that returns where the uncompiled run raises",
     )
     check.add_argument("--json", action="store_true", help="print the verdict as JSON")
+    check.add_argument("--timeout", type=float, default=600.0, help="seconds before the check counts as a timeout")
+    check.add_argument("--out", type=Path, help="save a finding in this folder, which reduce then shrinks")
 
     program = sub.add_parser("program", help="print the program that a seed generates, as fuzz checks it")
     program.add_argument("--family", choices=("tensor", "python"), required=True, help="the family of programs")
@@ -122,23 +155,29 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.command == "check":
-        if not args.program.is_file():
-            parser.error(f"no such program file: {args.program}")
+        problem = program_problem(args.program)
+        if problem:
+            parser.error(problem)
+        names = [n for n in args.configs.split(",") if n]
+        if not names:
+            parser.error(f"--configs names no configuration; known: {', '.join(CONFIGS)}")
         try:
-            configs = resolve_configs([n for n in args.configs.split(",") if n], args.device)
+            configs = resolve_configs(names, args.device)
         except ValueError as exc:
             parser.error(str(exc))
-        verdict = check_program(
-            Program.from_file(args.program),
-            args.device,
-            configs,
-            invalid_inputs=args.invalid_inputs,
-        )
+        if not configs:
+            parser.error(f"none of the configurations {', '.join(names)} runs on {args.device}")
+        if args.device == "cuda" and not torch.cuda.is_available():
+            parser.error("--device cuda needs a GPU that PyTorch can use")
+        result = check_file(args.program, args.device, [c.name for c in configs], args.invalid_inputs, args.timeout)
+        verdict = result["verdict"]
         if args.json:
-            print(json.dumps(verdict.to_dict(), indent=2))
+            print(json.dumps(verdict, indent=2))
         else:
-            print_verdict(verdict.to_dict())
-        return 1 if verdict.status == "mismatch" else 0
+            print_verdict(verdict)
+        if args.out is not None:
+            save_check(args.out, result)
+        return EXIT_CODES.get(verdict["status"], 3)
     if args.command == "program":
         if not family_devices(args.family, (args.device,)):
             parser.error(f"the {args.family} family runs only on {', '.join(FAMILY_DEVICES[args.family])}")
@@ -174,11 +213,94 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+def program_problem(path: Path) -> str | None:
+    """Return why a file is not a program that check can run, or None."""
+    if not path.is_file():
+        return f"no such program file: {path}"
+    try:
+        tree = ast.parse(path.read_text(), str(path))
+    except SyntaxError as exc:
+        return f"{path} is not valid Python: {exc}"
+    names = {getattr(node, "name", None) for node in tree.body}
+    names |= {
+        t.id for node in tree.body if isinstance(node, ast.Assign) for t in node.targets if isinstance(t, ast.Name)
+    }
+    if not names & {"fn", "build", "Model"}:
+        return f"{path} defines no fn to check; a program file defines fn, build(), or a class Model"
+    if not names & {"inputs", "scenario"}:
+        return (
+            f"{path} defines no inputs(T); a program file defines inputs(T), which returns the arguments of fn, "
+            "as examples/format_spec.py shows"
+        )
+    return None
+
+
+def check_file(path: Path, device: str, configs: list[str], invalid_inputs: bool, timeout: float) -> dict:
+    """Check a program file in a child process, which reports a hang or a crash with the run in progress."""
+    job = {
+        "id": 0,
+        "source": path.read_text(),
+        "name": path.stem,
+        "family": "check",
+        "seed": path.stem,
+        "device": device,
+        "configs": configs,
+        "invalid_inputs": invalid_inputs,
+        "timeout": timeout,
+    }
+    results: list[dict] = []
+    start = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="torchparity-check-") as folder:
+        pool = WorkerPool(1, Path(folder), timeout)
+        try:
+            pool.run(iter([job]), results.append)
+        finally:
+            pool.close()
+    result = results[0]
+    result["verdict"].setdefault("seconds", time.perf_counter() - start)
+    return result
+
+
+def save_check(out: Path, result: dict) -> None:
+    """Save the finding of a check in a run folder that reduce reads, or say that there is none."""
+    verdict = result["verdict"]
+    folder = save_result(out, result)
+    if folder is None:
+        print(f"nothing saved: the status {verdict['status']} is not a finding")
+        return
+    flagged = sorted({f["config"] for f in verdict.get("findings", []) if f["kind"] != "error"})
+    record = {
+        "family": result["family"],
+        "seed": result["seed"],
+        "device": result["device"],
+        "status": verdict["status"],
+        "seconds": result.get("seconds"),
+        "configs": flagged,
+        "severity": "gross" if any(f.get("severity") == "gross" for f in verdict["findings"]) else "",
+        "folder": str(folder.relative_to(out)),
+    }
+    with (out / "results.jsonl").open("a") as results:
+        results.write(json.dumps(record) + "\n")
+    print(f"saved {folder}; shrink it with: torchparity reduce {out}")
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
 def print_verdict(verdict: dict) -> None:
     """Print a verdict as one line per difference, compile error, or skipped configuration."""
     print(f"{verdict['status']} on {verdict['device']} in {verdict['seconds']:.1f} s")
-    if verdict.get("eager_error"):
+    if verdict["status"] in ("crash", "timeout"):
+        cause = f"died with {verdict['eager_error']}" if verdict["status"] == "crash" else "ran out of time"
+        print(f"  the check process {cause} during the {verdict.get('stage') or 'first'} run")
+    elif verdict.get("eager_error"):
         print(f"  the uncompiled run raised {verdict['eager_error']}")
+    if verdict.get("random"):
+        print("  the program draws random numbers; Inductor runs with fallback_random, other configurations skip")
+    for name, parts in verdict.get("compiled", {}).items():
+        graphs, breaks = parts["graphs"], parts["graph_breaks"]
+        print(f"  {name:<12} compiled {_count(graphs, 'graph')} with {_count(breaks, 'graph break')}")
     for finding in verdict["findings"]:
         if finding["kind"] == "error":
             print(f"  {finding['config']:<12} error  {finding['error']}")
