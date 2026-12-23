@@ -1,0 +1,27 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "iree",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[0]['out'][0]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled 76.5, compiled 5.0; error 71.5, allowed 4.08e-13, float64 76.5"
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.714,
+  "compiled": {
+    "iree": {
+      "graphs": 1,
+      "graph_breaks": 1
+    }
+  }
+}

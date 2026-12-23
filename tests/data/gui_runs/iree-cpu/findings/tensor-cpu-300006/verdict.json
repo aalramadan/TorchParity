@@ -1,0 +1,28 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "iree",
+      "kind": "mismatch",
+      "severity": "precision",
+      "mismatches": [
+        {
+          "path": "[0][1]",
+          "kind": "signed-zero",
+          "severity": "precision",
+          "detail": "4 of 96 zeros differ in sign; at (2, 9) uncompiled -0.0, compiled 0.0",
+          "dtype": "float32"
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 1.024,
+  "compiled": {
+    "iree": {
+      "graphs": 2,
+      "graph_breaks": 0
+    }
+  }
+}

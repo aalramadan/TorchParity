@@ -1,0 +1,25 @@
+{
+  "torch": "2.16.0+cu132",
+  "runs": {
+    "uncompiled": {
+      "status": "ok",
+      "detail": ""
+    },
+    "eager": {
+      "status": "ok"
+    },
+    "aot_eager": {
+      "status": "ok"
+    },
+    "aot_eager_decomp_partition": {
+      "status": "ok"
+    },
+    "inductor": {
+      "status": "ok"
+    },
+    "inductor-dynamic": {
+      "status": "ok"
+    }
+  },
+  "config": null
+}

@@ -1,0 +1,22 @@
+{
+  "reproduced": true,
+  "config": "iree",
+  "device": "cpu",
+  "kind": "error:BackendCompilerFailed: RuntimeError: JIT compilation failed. See diagnostics. (at launch.py)",
+  "gross": true,
+  "section": "BackendCompilerFailed: RuntimeError",
+  "leaf": "",
+  "checks": 35,
+  "seconds": 3.8,
+  "lines": 19,
+  "difference": {
+    "config": "iree",
+    "kind": "error",
+    "error": "BackendCompilerFailed: RuntimeError: JIT compilation failed. See diagnostics. (at launch.py:292)"
+  },
+  "cause": {
+    "type": "RuntimeError",
+    "message": "JIT compilation failed. See diagnostics.",
+    "where": "launch.py:callback"
+  }
+}

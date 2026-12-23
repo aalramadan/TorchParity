@@ -1,0 +1,13 @@
+{
+  "status": "error",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "iree",
+      "kind": "error",
+      "error": "BackendCompilerFailed: RuntimeError: JIT compilation failed. See diagnostics. (at launch.py:292)"
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.335
+}

@@ -1,0 +1,30 @@
+{
+  "reproduced": true,
+  "config": "eager",
+  "device": "cpu",
+  "kind": "crash:SIGSEGV",
+  "gross": true,
+  "section": "",
+  "leaf": "",
+  "checks": 504,
+  "seconds": 1201.8,
+  "lines": 16,
+  "difference": {
+    "kind": "crash",
+    "detail": "worker exit code -11"
+  },
+  "frames": [
+    "torchparity_program_2.py:__comprehension_torch_dynamo_resume_in_fn_at_6_at_7_5",
+    "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_6",
+    "torchparity_program_2.py:fn",
+    "eval_frame.py:compile_wrapper",
+    "torchparity_program_2.py:scenario",
+    "check_program.py:run_program",
+    "check_program.py:check_program",
+    "child_check.py:check_item",
+    "child_check.py:main",
+    "child_check.py:<module>",
+    "<frozen runpy>:_run_code",
+    "<frozen runpy>:_run_module_as_main"
+  ]
+}

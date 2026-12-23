@@ -1,0 +1,24 @@
+{
+  "config": "eager",
+  "device": "cpu",
+  "kind": "python",
+  "reproduced": "0 of 3",
+  "backends": {
+    "eager": false,
+    "aot_eager": false,
+    "aot_eager_decomp_partition": false,
+    "inductor": false
+  },
+  "component": null,
+  "other_device": null,
+  "builds": {
+    "nightly": {
+      "torch": "2.17.0.dev20261223+cu132",
+      "status": "mismatch",
+      "mismatch": true
+    }
+  },
+  "folder": "python-cpu-16288",
+  "duplicates": [],
+  "count": 1
+}

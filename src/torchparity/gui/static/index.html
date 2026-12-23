@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TorchParity</title>
+    <link rel="icon" href="static/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="static/style.css" />
+    <script type="module" src="static/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="static/icon.svg" alt="" width="22" height="22" />
+        <span>TorchParity</span>
+      </div>
+      <nav class="tabs" aria-label="Pages">
+        <a id="tab-runs" href="#/runs">Runs</a>
+        <a id="tab-groups" href="#/groups">Groups</a>
+        <a id="tab-finding" href="#/finding">Finding</a>
+        <a id="tab-report" href="#/report">Report</a>
+        <a id="tab-builds" href="#/builds">Builds</a>
+      </nav>
+      <p id="context" class="context"></p>
+      <button id="theme-toggle" class="ghost-button" type="button" aria-label="Color theme">
+        <span id="theme-label">Theme: system</span>
+      </button>
+    </header>
+
+    <div id="banner" class="banner" role="alert" hidden></div>
+
+    <main id="page" class="page" aria-live="polite"></main>
+  </body>
+</html>

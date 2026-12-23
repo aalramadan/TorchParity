@@ -1,0 +1,18 @@
+{
+  "reproduced": true,
+  "config": "eager",
+  "device": "cpu",
+  "kind": "type",
+  "gross": true,
+  "section": "[3]",
+  "leaf": "int/float",
+  "checks": 510,
+  "seconds": 46.2,
+  "lines": 17,
+  "difference": {
+    "path": "[1][0][0]",
+    "kind": "type",
+    "severity": "gross",
+    "detail": "uncompiled 0, compiled 0.0"
+  }
+}

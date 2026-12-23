@@ -1,0 +1,44 @@
+{
+  "found_bugs": {
+    "build": {
+      "torch": "2.16.0+cu132",
+      "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+      "path": "/opt/venv/lib/python3.14/site-packages/torch",
+      "python": "3.14.11"
+    },
+    "states": {
+      "format-spec": "present",
+      "set-order": "present",
+      "protocol-new-object": "present",
+      "max-int-float": "present",
+      "fstring-stale": "present",
+      "set-of-new-objects": "present",
+      "pow-intenum": "present",
+      "float-mod-discard": "present",
+      "popitem-second-call": "present",
+      "max-int-tensor": "present",
+      "format-code-dynamic": "present"
+    }
+  },
+  "family": "python",
+  "build": {
+    "torch": "2.16.0+cu132",
+    "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+    "path": "/opt/venv/lib/python3.14/site-packages/torch",
+    "python": "3.14.11"
+  },
+  "campaigns": [
+    {
+      "first_seed": 0,
+      "build": {
+        "torch": "2.16.0+cu132",
+        "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+        "path": "/opt/venv/lib/python3.14/site-packages/torch",
+        "python": "3.14.11"
+      },
+      "templates_of_found_bugs": [],
+      "started": "2026-12-23 15:39:42"
+    }
+  ],
+  "rechecked": []
+}

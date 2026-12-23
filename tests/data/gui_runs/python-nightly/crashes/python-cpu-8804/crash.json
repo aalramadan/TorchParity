@@ -1,0 +1,133 @@
+{
+  "torch": "2.16.0+cu132",
+  "runs": {
+    "uncompiled": {
+      "status": "ok",
+      "detail": ""
+    },
+    "eager": {
+      "status": "crash",
+      "signal": "SIGSEGV",
+      "exit": -11,
+      "frames": [
+        "torchparity_program_3.py:__comprehension_torch_dynamo_resume_in_fn_at_197_at_202_16",
+        "torchparity_program_3.py:torch_dynamo_resume_in_fn_at_197",
+        "torchparity_program_3.py:torch_dynamo_resume_in_fn_at_196",
+        "torchparity_program_3.py:fn",
+        "eval_frame.py:compile_wrapper",
+        "torchparity_program_3.py:scenario",
+        "check_program.py:run_program",
+        "check_program.py:check_program",
+        "child_check.py:check_item",
+        "child_check.py:main",
+        "child_check.py:<module>",
+        "<frozen runpy>:_run_code",
+        "<frozen runpy>:_run_module_as_main"
+      ],
+      "detail": "the process died with SIGSEGV"
+    },
+    "aot_eager": {
+      "status": "crash",
+      "signal": "SIGSEGV",
+      "exit": -11,
+      "frames": [
+        "torchparity_program_2.py:__comprehension_torch_dynamo_resume_in_fn_at_197_at_202_16",
+        "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_197",
+        "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_196",
+        "torchparity_program_2.py:fn",
+        "eval_frame.py:compile_wrapper",
+        "torchparity_program_2.py:scenario",
+        "check_program.py:run_program",
+        "check_program.py:check_program",
+        "child_check.py:check_item",
+        "child_check.py:main",
+        "child_check.py:<module>",
+        "<frozen runpy>:_run_code",
+        "<frozen runpy>:_run_module_as_main"
+      ],
+      "detail": "the process died with SIGSEGV"
+    },
+    "aot_eager_decomp_partition": {
+      "status": "crash",
+      "signal": "SIGSEGV",
+      "exit": -11,
+      "frames": [
+        "torchparity_program_2.py:__comprehension_torch_dynamo_resume_in_fn_at_197_at_202_16",
+        "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_197",
+        "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_196",
+        "torchparity_program_2.py:fn",
+        "eval_frame.py:compile_wrapper",
+        "torchparity_program_2.py:scenario",
+        "check_program.py:run_program",
+        "check_program.py:check_program",
+        "child_check.py:check_item",
+        "child_check.py:main",
+        "child_check.py:<module>",
+        "<frozen runpy>:_run_code",
+        "<frozen runpy>:_run_module_as_main"
+      ],
+      "detail": "the process died with SIGSEGV"
+    },
+    "inductor": {
+      "status": "crash",
+      "signal": "SIGSEGV",
+      "exit": -11,
+      "frames": [
+        "torchparity_program_2.py:__comprehension_torch_dynamo_resume_in_fn_at_197_at_202_16",
+        "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_197",
+        "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_196",
+        "torchparity_program_2.py:fn",
+        "eval_frame.py:compile_wrapper",
+        "torchparity_program_2.py:scenario",
+        "check_program.py:run_program",
+        "check_program.py:check_program",
+        "child_check.py:check_item",
+        "child_check.py:main",
+        "child_check.py:<module>",
+        "<frozen runpy>:_run_code",
+        "<frozen runpy>:_run_module_as_main"
+      ],
+      "detail": "the process died with SIGSEGV"
+    },
+    "inductor-dynamic": {
+      "status": "crash",
+      "signal": "SIGSEGV",
+      "exit": -11,
+      "frames": [
+        "torchparity_program_2.py:__comprehension_torch_dynamo_resume_in_fn_at_197_at_202_20",
+        "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_197",
+        "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_196",
+        "torchparity_program_2.py:torch_dynamo_resume_in_fn_at_193",
+        "torchparity_program_2.py:fn",
+        "eval_frame.py:compile_wrapper",
+        "torchparity_program_2.py:scenario",
+        "check_program.py:run_program",
+        "check_program.py:check_program",
+        "child_check.py:check_item",
+        "child_check.py:main",
+        "child_check.py:<module>",
+        "<frozen runpy>:_run_code",
+        "<frozen runpy>:_run_module_as_main"
+      ],
+      "detail": "the process died with SIGSEGV"
+    }
+  },
+  "config": "eager",
+  "signal": "SIGSEGV",
+  "exit": -11,
+  "frames": [
+    "torchparity_program_3.py:__comprehension_torch_dynamo_resume_in_fn_at_197_at_202_16",
+    "torchparity_program_3.py:torch_dynamo_resume_in_fn_at_197",
+    "torchparity_program_3.py:torch_dynamo_resume_in_fn_at_196",
+    "torchparity_program_3.py:fn",
+    "eval_frame.py:compile_wrapper",
+    "torchparity_program_3.py:scenario",
+    "check_program.py:run_program",
+    "check_program.py:check_program",
+    "child_check.py:check_item",
+    "child_check.py:main",
+    "child_check.py:<module>",
+    "<frozen runpy>:_run_code",
+    "<frozen runpy>:_run_module_as_main"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "found_bugs": {
+    "build": {
+      "torch": "2.16.0+cu132",
+      "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+      "path": "/opt/venv/lib/python3.14/site-packages/torch",
+      "python": "3.14.11"
+    },
+    "states": {
+      "as-strided-offset": "present"
+    }
+  },
+  "family": "tensor",
+  "build": {
+    "torch": "2.16.0+cu132",
+    "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+    "path": "/opt/venv/lib/python3.14/site-packages/torch",
+    "python": "3.14.11"
+  },
+  "campaigns": [
+    {
+      "first_seed": 300000,
+      "build": {
+        "torch": "2.16.0+cu132",
+        "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+        "path": "/opt/venv/lib/python3.14/site-packages/torch",
+        "python": "3.14.11"
+      },
+      "templates_of_found_bugs": [],
+      "started": "2026-12-23 17:55:46"
+    }
+  ],
+  "rechecked": []
+}

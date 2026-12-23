@@ -1,0 +1,9 @@
+{
+  "status": "crash",
+  "family": "tensor",
+  "seed": 300427,
+  "device": "cpu",
+  "findings": [],
+  "eager_error": "worker exit code -8",
+  "stage": "iree"
+}

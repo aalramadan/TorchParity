@@ -1,0 +1,18 @@
+{
+  "reproduced": true,
+  "config": "eager",
+  "device": "cpu",
+  "kind": "python",
+  "gross": true,
+  "section": "[4]",
+  "leaf": "tuple/tuple",
+  "checks": 664,
+  "seconds": 40.6,
+  "lines": 30,
+  "difference": {
+    "path": "[2]['tags']",
+    "kind": "python",
+    "severity": "gross",
+    "detail": "uncompiled ('set', ('0', '3', '4', '8', '<program.Box object>', '<program.Box object>')), compiled ('set', ('0', '3', '4', '8', '<program.Box object>'))"
+  }
+}
