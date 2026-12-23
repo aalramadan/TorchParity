@@ -20,7 +20,7 @@ jobs:
       - name: Install
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -e ".[onnxruntime,openvino]" pytest ruff
+          pip install -e ".[onnxruntime,openvino]" pytest ruff tqdm
       - name: Lint
         run: ruff check src tests && ruff format --check src tests
       - name: Test

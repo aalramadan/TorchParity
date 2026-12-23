@@ -301,6 +301,9 @@ def test_float16_nextafter_that_returns_its_input_is_flagged_by_the_sign_of_zero
 def test_strings_that_differ_in_memory_addresses_only_are_equal():
     uncompiled = "('stream', <list_iterator object at 0x70488e4c4340>)"
     compiled = "('stream', <list_iterator object at 0x7047e1848670>)"
+    # Dynamo writes three dots in place of the address of an iterator.
+    dots = "('stream', <list_iterator object at 0x...>)"
     assert not compare_runs(flatten([uncompiled]), flatten([compiled]), None)
+    assert not compare_runs(flatten([uncompiled]), flatten([dots]), None)
     assert compare_runs(flatten([uncompiled + "a"]), flatten([compiled + "b"]), None)
     assert compare_runs(flatten(["Point(x=3)"]), flatten(["<str object at 0x7047e1848670>"]), None)

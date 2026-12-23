@@ -186,6 +186,7 @@ PROGRESS_BAR = (
 
 
 def test_progress_bars_in_workers_create_no_semaphore_that_a_kill_would_leak(tmp_path):
+    pytest.importorskip("tqdm")
     pool = WorkerPool(1, tmp_path, timeout=120)
     try:
         assert run(pool, [PROGRESS_BAR]) == ["ok"]

@@ -6,7 +6,7 @@ import torch
 
 from torchparity.tensor_inputs import OpaqueSnapshot, TensorSnapshot, slot_names, snapshot
 
-_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
+_ADDRESS = re.compile(r" at 0x(?:[0-9a-fA-F]+|\.\.\.)")
 _MODULE = re.compile(r"torchparity_program_\d+")
 _PLAIN = (str, bytes, int, float, bool)
 
