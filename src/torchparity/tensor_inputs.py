@@ -75,7 +75,7 @@ class TensorFactory:
         if profile not in PROFILES:
             raise ValueError(f"unknown value profile {profile!r}; known: {', '.join(PROFILES)}")
         if dtype.is_floating_point:
-            picks = _float_profile(profile, shape, dtype)
+            picks = float_profile(profile, shape, dtype)
             chosen = torch.rand(shape) < p
             base = torch.randn(shape).double()
         else:
@@ -102,7 +102,8 @@ class TensorFactory:
         return snapshot(value)
 
 
-def _float_profile(profile: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+def float_profile(profile: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+    """Return values of a profile for a floating dtype: special values, subnormals, near the limits, or zeros."""
     info = torch.finfo(dtype)
     if profile == "special":
         values = torch.tensor(SPECIAL_VALUES, dtype=torch.float64)

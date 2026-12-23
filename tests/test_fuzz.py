@@ -1,15 +1,29 @@
 import itertools
 import json
+import os
+
+import pytest
 
 import torchparity.fuzz as fuzz
-from torchparity.fuzz import campaign, campaign_jobs, family_devices
+from torchparity.found_bugs import FOUND_BUGS, TEMPLATES_VARIABLE
+from torchparity.fuzz import campaign, campaign_jobs, family_devices, seeds_to_recheck
+from torchparity.run_folder import RunBusy, lock_run, read_json
 
 GROSS = {"config": "aot_eager", "kind": "mismatch", "severity": "gross", "mismatches": []}
 PRECISION = {"config": "inductor", "kind": "mismatch", "severity": "precision", "mismatches": []}
 COMPILE_ERROR = {"config": "inductor-cpp-wrapper", "kind": "error", "error": "RuntimeError: boom"}
 
 
-def fake_pool(findings):
+BUILD = {"torch": "2.15.0", "git": "abc", "path": "/torch", "python": "3.14.0"}
+
+
+@pytest.fixture(autouse=True)
+def known_build(monkeypatch):
+    monkeypatch.setattr(fuzz, "build_of", lambda python_path="": BUILD)
+    monkeypatch.setattr(fuzz, "probe_states", lambda bugs, python_path="", workers=2: (BUILD, {}))
+
+
+def fake_pool(findings, interrupt_after=None):
     class FakePool:
         seeds: list[int] = []
 
@@ -18,6 +32,8 @@ def fake_pool(findings):
 
         def run(self, jobs, on_result, until=None):
             for job in jobs:
+                if interrupt_after is not None and len(FakePool.seeds) == interrupt_after:
+                    raise KeyboardInterrupt
                 FakePool.seeds.append(job["seed"])
                 verdict = {"status": "mismatch", "device": job["device"], "findings": findings, "eager_error": None}
                 on_result({**job, "source": "", "verdict": verdict, "seconds": 0.1})
@@ -73,3 +89,103 @@ def test_campaign_jobs_carry_the_requested_configurations():
     jobs = list(itertools.islice(campaign_jobs("tensor", ("cpu",), 0, 0.6, 1.0, ("openvino",)), 3))
     assert [j["configs"] for j in jobs] == [["openvino"]] * 3
     assert "configs" not in next(campaign_jobs("tensor", ("cpu",), 0, 0.6, 1.0))
+
+
+def test_resumed_campaign_first_checks_the_seeds_that_a_stopped_run_left_without_a_result(tmp_path, monkeypatch):
+    pool = fake_pool([PRECISION])
+    monkeypatch.setattr(fuzz, "WorkerPool", pool)
+    lines = [json.dumps({"family": "tensor", "seed": s, "device": "cpu", "status": "ok"}) for s in (0, 1, 3, 5)]
+    (tmp_path / "results.jsonl").write_text("\n".join(lines) + "\n")
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=3)
+    assert pool.seeds == [2, 4, 6]
+
+
+def test_seeds_to_recheck_leave_out_the_seeds_that_a_jump_of_the_first_seed_skipped():
+    records = [{"seed": s} for s in (0, 1, 2, 10, 12)]
+    assert seeds_to_recheck(records, [0, 10], []) == ([11], [])
+    assert seeds_to_recheck(records, [0, 10], [11]) == ([], [11])
+
+
+def test_resumed_campaign_skips_a_cut_line_of_results_and_appends_on_a_fresh_line(tmp_path, monkeypatch, capsys):
+    pool = fake_pool([PRECISION])
+    monkeypatch.setattr(fuzz, "WorkerPool", pool)
+    whole = json.dumps({"family": "tensor", "seed": 0, "device": "cpu", "status": "ok"})
+    (tmp_path / "results.jsonl").write_text(whole + '\n{"family": "tensor", "se')
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
+    assert "line 2" in capsys.readouterr().err
+    assert pool.seeds == [1]
+    assert json.loads((tmp_path / "results.jsonl").read_text().splitlines()[-1])["seed"] == 1
+
+
+def test_campaign_refuses_a_folder_that_another_command_writes_to(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz, "WorkerPool", fake_pool([PRECISION]))
+    held = lock_run(tmp_path, "fuzz")
+    with pytest.raises(RunBusy):
+        campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
+    held.close()
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
+
+
+def test_interrupted_campaign_prints_its_totals_and_how_to_continue(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(fuzz, "WorkerPool", fake_pool([PRECISION], interrupt_after=2))
+    counts = campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=5)
+    out = capsys.readouterr().out
+    assert sum(counts.values()) == 2
+    assert "interrupted after 2 programs" in out and "run the same command to continue" in out
+
+
+def test_campaign_records_the_pytorch_build_and_ends_with_the_next_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(fuzz, "WorkerPool", fake_pool([GROSS]))
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=2)
+    record = read_json(tmp_path / "run.json")
+    assert record is not None and record["build"] == BUILD and record["campaigns"][0]["first_seed"] == 0
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert "findings/" in last and f"torchparity reduce {tmp_path}" in last
+
+
+def test_campaign_switches_on_only_the_templates_of_bugs_that_the_build_no_longer_has(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_probes(bugs, python_path="", workers=2):
+        seen["probed"] = seen.get("probed", 0) + 1
+        return BUILD, {bug.id: "gone" if bug.id == "float-mod-discard" else "present" for bug in bugs}
+
+    class EnvironmentPool(fake_pool([PRECISION])):
+        def run(self, jobs, on_result, until=None):
+            seen["templates"] = os.environ.get(TEMPLATES_VARIABLE)
+            super().run(jobs, on_result, until)
+
+    monkeypatch.setattr(fuzz, "probe_states", fake_probes)
+    monkeypatch.setattr(fuzz, "WorkerPool", EnvironmentPool)
+    campaign("python", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
+    assert seen["templates"] == "float-mod-discard"
+    campaign("python", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
+    assert seen["probed"] == 1
+    campaign("python", tmp_path, 1, 1.0, ("cpu",), max_jobs=1, all_templates=True)
+    assert set(seen["templates"].split(",")) == {b.id for b in FOUND_BUGS if b.family == "python"}
+    assert TEMPLATES_VARIABLE not in os.environ
+
+
+def test_a_check_that_the_machine_failed_is_recorded_and_saves_no_finding(tmp_path, monkeypatch):
+    pool = fake_pool([])
+
+    class KilledPool(pool):
+        def run(self, jobs, on_result, until=None):
+            for job in jobs:
+                verdict = {
+                    "status": "environment",
+                    "device": job["device"],
+                    "findings": [],
+                    "eager_error": "the machine killed the check process twice",
+                }
+                on_result({**job, "source": "", "verdict": verdict, "seconds": 0.1})
+
+    monkeypatch.setattr(fuzz, "WorkerPool", KilledPool)
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu",), max_jobs=1)
+    assert records(tmp_path)[0]["status"] == "environment" and not (tmp_path / "crashes").exists()
+
+
+def test_seeds_to_recheck_include_the_seeds_that_the_machine_failed():
+    records = [{"seed": 0, "status": "ok"}, {"seed": 1, "status": "environment"}, {"seed": 2, "status": "ok"}]
+    assert seeds_to_recheck(records, [0], []) == ([1], [])
+    assert seeds_to_recheck(records, [0], [1]) == ([], [1])

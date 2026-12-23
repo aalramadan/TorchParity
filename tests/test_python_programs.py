@@ -2,8 +2,15 @@ import random
 
 import pytest
 
+from torchparity.found_bugs import TEMPLATES_VARIABLE
 from torchparity.generators import python_programs
-from torchparity.generators.python_programs import PythonProgramBuilder, SourceValue, _returnable, _value_kinds
+from torchparity.generators.python_programs import (
+    PythonProgramBuilder,
+    SourceValue,
+    _returnable,
+    _value_kinds,
+    generate,
+)
 
 TEMPLATES = (
     python_programs.INT_EXPR
@@ -147,3 +154,10 @@ def test_a_closure_default_repeats_a_string_only_a_few_times_when_the_int_in_sco
     namespace = {"big": 10**20, "nums": [3, "ab"]}
     exec(code, namespace)
     assert all(len(value) < 100 for value in namespace["n0"] if isinstance(value, str))
+
+
+def test_templates_of_found_bugs_appear_only_when_their_bug_is_switched_on(monkeypatch):
+    monkeypatch.delenv(TEMPLATES_VARIABLE, raising=False)
+    assert not any("popitem()" in generate(seed, "cpu").source for seed in range(150))
+    monkeypatch.setenv(TEMPLATES_VARIABLE, "popitem-second-call")
+    assert any("popitem()" in generate(seed, "cpu").source for seed in range(150))

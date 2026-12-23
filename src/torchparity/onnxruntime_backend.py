@@ -14,4 +14,9 @@ def _export_to_onnxruntime(graph, example_inputs):
 
 
 # AOTAutograd keeps the mutations of the inputs and the views among the outputs, which an ONNX model cannot express.
-onnxruntime_backend = aot_autograd(fw_compiler=_export_to_onnxruntime)
+_AUTOGRAD_BACKEND = aot_autograd(fw_compiler=_export_to_onnxruntime)
+
+
+def onnxruntime_backend(graph, example_inputs):
+    """Compile a graph of Dynamo with ONNX Runtime, the backend that a reproduction script imports by this name."""
+    return _AUTOGRAD_BACKEND(graph, example_inputs)

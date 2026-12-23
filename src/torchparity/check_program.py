@@ -309,6 +309,8 @@ def check_program(
         if compiled.leaves is None:
             findings.append({"config": config.name, "kind": "error", "error": compiled.error})
             if any(marker in (compiled.error or "") for marker in CUDA_FAILURES):
+                # A CUDA failure breaks every later run of this process, the repeat included.
+                repeat_eager = False
                 break
             continue
         compiled_parts[config.name] = compiled.compiled

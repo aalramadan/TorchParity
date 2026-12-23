@@ -6,6 +6,7 @@ import types
 import torch
 
 from torchparity.check_program import run_program
+from torchparity.found_bugs import switched_on
 from torchparity.program_loader import Program
 from torchparity.tensor_inputs import TensorFactory
 
@@ -187,7 +188,19 @@ OPTIONS = [1, 2]
 COUNTER = 0
 """
 
-# The templates of the Dynamo bugs found on 2026-11-22 are left out, therefore new runs surface other bugs.
+# Templates that hit a bug that the project already found; fuzz switches them on once the bug is gone.
+FOUND_BUG_TEMPLATES = {
+    "format-spec": {"str": ("format($a, 'b')", "format($f, '.2e')")},
+    "protocol-new-object": {"dict": ("vars(Box($a))",)},
+    "max-int-float": {"float": ("max($a / 2, $b)", "min($b, $a * 1.0)")},
+    "fstring-stale": {"str": ("f'{$list}'", "f'{$d}'")},
+    "set-of-new-objects": {"set": ("{Box($a), Box($b)}",)},
+    "pow-intenum": {"int": ("pow(Level.HIGH, $k, 7)",)},
+    "float-mod-discard": {"float": ("$f % 0.75",)},
+    "popitem-second-call": {"mutate": ("$d.popitem()",)},
+    "max-int-tensor": {"int": ("max($a, x.sum())",), "bool": ("$a in [x.sum()]",)},
+    "format-code-dynamic": {"str": ("f'{$f:.3f}'", "f'{$a:05d}'")},
+}
 INT_EXPR = (
     "$a + $b",
     "$a - $b",
@@ -374,9 +387,7 @@ STR_EXPR = (
     "str($any)",
     "repr($any)",
     "f'{$a}-{$s}'",
-    "f'{$f:.3f}'",
     "f'{$a:>5}'",
-    "f'{$a:05d}'",
     "f'{$s!r}'",
     "'-'.join(map(str, $seq))",
     "$s.upper()",
@@ -762,6 +773,12 @@ class SourceValue:
         return self.text
 
 
+def switched_templates(kind: str) -> tuple[str, ...]:
+    """Return the templates of one kind of statement whose found bug this run switches on."""
+    on = switched_on()
+    return tuple(t for bug, kinds in FOUND_BUG_TEMPLATES.items() if bug in on for t in kinds.get(kind, ()))
+
+
 def _value_kinds(value) -> set[str]:
     if isinstance(value, types.FunctionType):
         return set()
@@ -799,10 +816,11 @@ def _value_kinds(value) -> set[str]:
     elif isinstance(value, dict):
         kinds.add("d")
     elif isinstance(value, (set, frozenset)):
-        # CPython iterates a set in hash order and Dynamo in insertion order, a known divergence kept out of programs.
+        # CPython iterates a set in hash order and Dynamo in insertion order, the found bug set-order.
+        order = {"seq"} if "set-order" in switched_on() else set()
         if isinstance(value, frozenset) and value and all(isinstance(v, int) for v in _elements_of(value)):
-            return {"set", "hashable"}
-        return {"set"}
+            return {"set", "hashable"} | order
+        return {"set"} | order
     elif type(value).__name__ in ("Box", "SubBox"):
         kinds |= {"box", "hashable"}
     elif type(value).__name__ == "Point":
@@ -970,9 +988,9 @@ class PythonProgramBuilder:
             "object": OBJECT_EXPR,
         }
         if kind in table:
-            return self.fill(f"$n = {r.choice(table[kind])}")
+            return self.fill(f"$n = {r.choice(table[kind] + switched_templates(kind))}")
         if kind == "mutate":
-            return self.fill(r.choice(MUTATE))
+            return self.fill(r.choice(MUTATE + switched_templates(kind)))
         if kind == "block":
             return self.fill(r.choice(BLOCKS))
         return self.fill(r.choice(TENSOR))

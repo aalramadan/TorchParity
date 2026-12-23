@@ -29,6 +29,10 @@ class Config:
 
     def compile(self, target):
         """Return the compiled form of a function or module."""
+        return torch.compile(target, **self.compile_arguments())
+
+    def compile_arguments(self) -> dict:
+        """Return the arguments that torch.compile gets beside the target."""
         kwargs: dict = {"backend": self.backend}
         if self.mode is not None:
             kwargs["mode"] = self.mode
@@ -39,7 +43,7 @@ class Config:
             kwargs["options"] = {k: dict(v) if k == "config" else v for k, v in self.options}
         if self.fullgraph:
             kwargs["fullgraph"] = True
-        return torch.compile(target, **kwargs)
+        return kwargs
 
     def run_context(self) -> AbstractContextManager:
         """Return the context of a compiled run, which captures each backward pass under compiled autograd."""

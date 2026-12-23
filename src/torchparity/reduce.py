@@ -3,6 +3,7 @@ import copy
 import itertools
 import math
 import re
+import signal
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -14,6 +15,7 @@ from torchparity.tensor_inputs import TensorFactory
 KEEP_NAMES = {"fn", "inputs", "scenario", "make_data", "build", "Model", "GRAD", "CALLS", "PROBE"}
 DRAWS = ("randn", "rand", "randint", "special", "mask", "perm")
 TENSOR_KINDS = ("value", "nonfinite", "shape", "requires_grad")
+CRASH = "crash:"
 job_ids = itertools.count()
 
 
@@ -84,18 +86,33 @@ def _value_type(text: str) -> str:
     return name.group(0) if name else "repr"
 
 
-def keeps_target(result: dict, target: Target) -> bool:
-    """Return whether a check result still shows the target mismatch or compile error."""
-    verdict = result.get("verdict", {})
+def crash_exit(kind: str) -> int | None:
+    """Return the worker exit code that a crash target such as crash:SIGSEGV expects."""
+    name = kind.removeprefix(CRASH)
+    if name.startswith("exit "):
+        return int(name.removeprefix("exit "))
+    return -signal.Signals[name].value if name in signal.Signals.__members__ else None
+
+
+def matching_difference(verdict: dict, target: Target) -> dict | None:
+    """Return the mismatch, compile error, or crash of a verdict that matches the target, or None."""
+    if target.kind.startswith(CRASH):
+        expected = f"worker exit code {crash_exit(target.kind)}"
+        crashed = verdict.get("status") == "crash" and verdict.get("eager_error") == expected
+        return {"kind": "crash", "detail": expected} if crashed else None
     if target.kind.startswith("error:"):
-        return any(
-            f.get("config") == target.config
-            and f.get("kind") == "error"
-            and "error:" + error_key(f.get("error", "")) == target.kind
-            for f in verdict.get("findings", [])
+        return next(
+            (
+                f
+                for f in verdict.get("findings", [])
+                if f.get("config") == target.config
+                and f.get("kind") == "error"
+                and "error:" + error_key(f.get("error", "")) == target.kind
+            ),
+            None,
         )
     if verdict.get("status") != "mismatch":
-        return False
+        return None
     for finding in verdict.get("findings", []):
         if finding.get("config") != target.config:
             continue
@@ -103,16 +120,27 @@ def keeps_target(result: dict, target: Target) -> bool:
             if (
                 mismatch["kind"] == target.kind
                 and (not target.gross or mismatch["severity"] == "gross")
-                and path_section(mismatch["path"]) == target.section
+                and _same_section(path_section(mismatch["path"]), target.section)
                 and _same_leaf(leaf_type(mismatch), target.leaf, mismatch["kind"])
             ):
-                return True
-    return False
+                return mismatch
+    return None
+
+
+def keeps_target(result: dict, target: Target) -> bool:
+    """Return whether a check result still shows the target mismatch, compile error, or crash."""
+    return matching_difference(result.get("verdict", {}), target) is not None
+
+
+def _same_section(found: str, wanted: str) -> bool:
+    # A reduction may drop the observations of a scenario before the differing one, which renumbers it.
+    return found == wanted or (found.startswith("[") and wanted.startswith("["))
 
 
 def _same_leaf(found: str, wanted: str, kind: str) -> bool:
-    # A verdict saved before mismatches named their dtype gives each tensor leaf the type "tensor".
-    return found == wanted or (wanted == "tensor" and kind in TENSOR_KINDS)
+    # A verdict saved before mismatches named their dtype gives each tensor leaf the type "tensor"; a float
+    # compared against its float64 value has a detail that names no types.
+    return found == wanted or not found or (wanted == "tensor" and kind in TENSOR_KINDS)
 
 
 class Reducer:
@@ -122,32 +150,79 @@ class Reducer:
         self.pool = pool
         self.target = target
         self.checks = 0
+        self.differences: dict[str, dict] = {}
+        self.known: dict[tuple[str, bool], bool] = {}
 
     def fails(self, sources: list[str], repeat_eager: bool = False) -> list[bool]:
-        """Check candidate sources in parallel and return which still show the target mismatch."""
-        verdicts: dict[int, bool] = {}
-        jobs = []
-        for source in sources:
-            job_id = next(job_ids)
-            jobs.append(
-                {
-                    "id": job_id,
-                    "source": source,
-                    "device": self.target.device,
-                    "configs": [self.target.config],
-                    "repeat_eager": repeat_eager,
-                    "invalid_inputs": self.target.kind == "accepts-invalid",
-                    "timeout": 300,
-                }
-            )
-        index = {job["id"]: i for i, job in enumerate(jobs)}
+        """Check candidate sources in parallel and return which still show the target mismatch.
+
+        A source checked before gets its earlier verdict without a new check.
+        """
+        fresh = [s for s in dict.fromkeys(sources) if (s, repeat_eager) not in self.known]
+        for source, failed in zip(fresh, self.checked(fresh, repeat_eager), strict=True):
+            self.known[(source, repeat_eager)] = failed
+        return [self.known[(s, repeat_eager)] for s in sources]
+
+    def job(self, source: str, repeat_eager: bool) -> dict:
+        """Return the check job of a candidate source."""
+        return {
+            "id": next(job_ids),
+            "source": source,
+            "device": self.target.device,
+            "configs": [self.target.config],
+            "repeat_eager": repeat_eager,
+            "invalid_inputs": self.target.kind == "accepts-invalid",
+            "timeout": 300,
+        }
+
+    def record(self, source: str, repeat_eager: bool, result: dict) -> bool:
+        """Save the verdict of a checked source, and its difference when it keeps the target."""
+        found = matching_difference(result.get("verdict", {}), self.target)
+        self.known[(source, repeat_eager)] = found is not None
+        if found is not None:
+            self.differences[source] = found
+        return found is not None
+
+    def checked(self, sources: list[str], repeat_eager: bool) -> list[bool]:
+        """Check sources in the pool and return which show the target mismatch."""
+        if not sources:
+            return []
+        jobs = [self.job(source, repeat_eager) for source in sources]
+        by_id = {job["id"]: job["source"] for job in jobs}
 
         def collect(result: dict) -> None:
-            verdicts[index[result["id"]]] = keeps_target(result, self.target)
+            self.record(by_id[result["id"]], repeat_eager, result)
 
         self.pool.run(iter(jobs), collect)
-        self.checks += len(sources)
-        return [verdicts.get(i, False) for i in range(len(sources))]
+        self.checks += len(jobs)
+        return [self.known.get((s, repeat_eager), False) for s in sources]
+
+    def first_keeping(self, sources: list[str]) -> int | None:
+        """Return the index of the first source that keeps the target, feeding each idle worker the next one."""
+        best: list[int | None] = [None]
+        by_id: dict[int, int] = {}
+
+        def jobs():
+            for i, source in enumerate(sources):
+                if best[0] is not None:
+                    return
+                known = self.known.get((source, False))
+                if known is None:
+                    job = self.job(source, False)
+                    by_id[job["id"]] = i
+                    self.checks += 1
+                    yield job
+                elif known:
+                    best[0] = i
+
+        def collect(result: dict) -> None:
+            i = by_id[result["id"]]
+            # Answers may come out of order; the earliest keeping candidate wins, as in a sequential search.
+            if self.record(sources[i], False, result) and (best[0] is None or i < best[0]):
+                best[0] = i
+
+        self.pool.run(jobs(), collect)
+        return best[0]
 
     def reduce(self, source: str, rounds: int = 6) -> str:
         """Return the smallest source found that keeps the target mismatch."""
@@ -160,6 +235,8 @@ class Reducer:
                 self.elements,
                 self.unused_inputs,
                 self.shapes,
+                self.class_bodies,
+                self.scenario_parameters,
                 self.module_level,
             ):
                 current = transform(current)
@@ -170,20 +247,24 @@ class Reducer:
     def first_failing(self, current: str, candidates: list[str]) -> str:
         """Return the first candidate that keeps the mismatch with a deterministic eager run, or the current source."""
         candidates = [c for c in dict.fromkeys(candidates) if c != current]
-        if not candidates:
-            return current
-        for start in range(0, len(candidates), max(1, len(self.pool.workers))):
-            batch = candidates[start : start + len(self.pool.workers)]
-            for candidate, failed in zip(batch, self.fails(batch), strict=True):
-                if failed and self.fails([candidate], repeat_eager=True)[0]:
-                    return candidate
+        while candidates:
+            index = self.first_keeping(candidates)
+            if index is None:
+                return current
+            if self.fails([candidates[index]], repeat_eager=True)[0]:
+                return candidates[index]
+            candidates = candidates[index + 1 :]
         return current
 
     def statements(self, source: str) -> str:
-        """Delete chunks of statements from the bodies of fn and scenario, halving the chunk size."""
+        """Delete chunks of statements from the bodies of fn, scenario, and make_data, halving the chunk size.
+
+        After a cut the search goes on from the chunk that now sits where the cut one was, not from the start.
+        """
         for function in ("fn", "scenario", "make_data"):
             current = source
             size = None
+            position = 0
             while True:
                 tree = ast.parse(current)
                 body = _function_body(tree, function)
@@ -192,24 +273,26 @@ class Reducer:
                 count = len(body) - 1 if body and isinstance(body[-1], ast.Return) else len(body)
                 if count == 0:
                     break
-                size = count if size is None else size
-                candidates = []
-                for start in range(0, count, size):
+                size = min(count, size or count)
+                starts = [*range(position, count, size), *range(0, min(position, count), size)]
+                candidates: list[tuple[int, str]] = []
+                for start in starts:
                     trial = copy.deepcopy(tree)
                     trial_body = _required_function(trial, function).body
                     del trial_body[start : start + size]
                     if not trial_body:
                         trial_body.append(ast.Pass())
-                    candidates.append(ast.unparse(trial) + "\n")
+                    candidates.append((start, ast.unparse(trial) + "\n"))
                     if size == 1:
-                        candidates += self.unwrapped(tree, function, start)
-                chosen = self.first_failing(current, candidates)
+                        candidates += [(start, text) for text in self.unwrapped(tree, function, start)]
+                chosen = self.first_failing(current, [text for _, text in candidates])
                 if chosen != current:
+                    position = next(start for start, text in candidates if text == chosen)
                     current = chosen
                     continue
                 if size == 1:
                     break
-                size = max(1, size // 2)
+                size, position = max(1, size // 2), 0
             source = current
         return source
 
@@ -357,6 +440,50 @@ class Reducer:
                 changed = True
         return current
 
+    def class_bodies(self, source: str) -> str:
+        """Delete the methods and statements of module-level classes, one at a time, the longest first."""
+        current = source
+        while True:
+            tree = ast.parse(current)
+            members = [
+                (len(ast.unparse(stmt)), ci, si)
+                for ci, cls in enumerate(tree.body)
+                if isinstance(cls, ast.ClassDef) and len(cls.body) > 1
+                for si, stmt in enumerate(cls.body)
+                if not (isinstance(stmt, ast.FunctionDef) and stmt.name == "__init__")
+            ]
+            candidates = []
+            for _, ci, si in sorted(members, reverse=True):
+                trial = copy.deepcopy(tree)
+                cls = trial.body[ci]
+                assert isinstance(cls, ast.ClassDef)
+                del cls.body[si]
+                candidates.append(ast.unparse(trial) + "\n")
+            chosen = self.first_failing(current, candidates)
+            if chosen == current:
+                return current
+            current = chosen
+
+    def scenario_parameters(self, source: str) -> str:
+        """Remove a parameter that fn never reads from fn and from each call of f in scenario."""
+        tree = ast.parse(source)
+        fn = _top_level_function(tree, "fn")
+        scenario = _top_level_function(tree, "scenario")
+        if fn is None or scenario is None:
+            return source
+        candidates = []
+        for index, param in enumerate(a.arg for a in fn.args.args):
+            if any(isinstance(n, ast.Name) and n.id == param and isinstance(n.ctx, ast.Load) for n in ast.walk(fn)):
+                continue
+            trial = copy.deepcopy(tree)
+            del _required_function(trial, "fn").args.args[index]
+            for call in ast.walk(_required_function(trial, "scenario")):
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "f":
+                    if index < len(call.args):
+                        del call.args[index]
+            candidates.append(ast.unparse(trial) + "\n")
+        return self.first_failing(source, candidates)
+
     def module_level(self, source: str) -> str:
         """Remove module-level definitions and imports that nothing uses, the last ones first."""
         current = source
@@ -418,12 +545,30 @@ def literal_inputs(source: str, limit: int = 64) -> str:
         if drawn.numel() == 0:
             text = f"T.randn({', '.join(str(n) for n in drawn.shape)}, dtype={drawn.dtype}"
         else:
-            text = f"T.tensor({_python_literal(drawn.tolist())}, dtype={drawn.dtype}"
+            text = f"T.tensor({_values_text(drawn)}, dtype={drawn.dtype}"
         text += f", requires_grad={ast.unparse(grad.value)})" if grad is not None else ")"
         replacement = ast.parse(text, mode="eval").body
         assert isinstance(replacement, ast.Call)
         call.func, call.args, call.keywords = replacement.func, replacement.args, replacement.keywords
     return ast.unparse(tree) + "\n"
+
+
+def _values_text(drawn: torch.Tensor, shortest: int = 6) -> str:
+    """Return the values of a tensor as a list literal, or as a comprehension that gives the same values."""
+    literal = _python_literal(drawn.tolist())
+    if drawn.dim() != 1 or drawn.numel() < shortest or drawn.is_complex() or drawn.dtype == torch.bool:
+        return literal
+    first, step = drawn[0].item(), (drawn[1] - drawn[0]).item()
+    expression = (
+        f"[{_python_literal(first)}] * {drawn.numel()}"
+        if step == 0
+        else (f"[{_python_literal(first)} + {_python_literal(step)} * i for i in range({drawn.numel()})]")
+    )
+    try:
+        same = torch.equal(torch.tensor(eval(expression), dtype=drawn.dtype), drawn)
+    except (ValueError, TypeError, RuntimeError):
+        same = False
+    return expression if same else literal
 
 
 def _calls_in_order(node: ast.AST) -> list[ast.Call]:

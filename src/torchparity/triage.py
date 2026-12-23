@@ -1,12 +1,21 @@
-import json
-import os
-import subprocess
-import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from pathlib import Path
 
-from torchparity.compile_configs import CONFIGS, LOCALIZATION
-from torchparity.reduce import CheckPool, Target, error_key, error_type, job_ids, keeps_target, leaf_type, path_section
+from torchparity.child_check import check_in_child, config_fields
+from torchparity.compile_configs import CONFIGS, LOCALIZATION, Config
+from torchparity.finding_causes import stage_of
+from torchparity.reduce import (
+    CRASH,
+    CheckPool,
+    Target,
+    crash_exit,
+    error_key,
+    error_type,
+    job_ids,
+    keeps_target,
+    leaf_type,
+    path_section,
+)
 
 COMPONENTS = {
     "eager": "Dynamo",
@@ -46,7 +55,12 @@ def run_jobs(pool: CheckPool, jobs: list[dict]) -> dict[int, dict]:
 
 
 def triage(
-    source: str, target: Target, pool: CheckPool, other_builds: dict[str, str] | None = None, repeats: int = 3
+    source: str,
+    target: Target,
+    pool: CheckPool,
+    other_builds: dict[str, str] | None = None,
+    repeats: int = 3,
+    devices: tuple[str, ...] | None = None,
 ) -> dict:
     """Repeat a mismatch, find the first backend that shows it, and rerun it on the other device and builds."""
     jobs = []
@@ -67,82 +81,113 @@ def triage(
 
     for i in range(repeats):
         job([target.config], target.device, f"repeat{i}")
-    inference = target.config in CONFIGS and CONFIGS[target.config].inference
-    for backend in LOCALIZATION:
-        job([backend], target.device, f"backend:{backend}", inference)
+    base = CONFIGS.get(target.config)
+    inference = base is not None and base.inference
+    # A configuration with dynamic shapes, a mode, or options keeps them under each backend it is localized to;
+    # workers take configurations by name, therefore these checks run in a child process.
+    stages = localization_configs(target.config)
+    changed = base is not None and (base.dynamic is not None or bool(base.mode) or bool(base.options))
+    in_child = target.config not in stages and (changed or (base is not None and base.compiled_autograd))
+    if not in_child:
+        for backend in stages:
+            job([backend], target.device, f"backend:{backend}", inference)
     other = "cpu" if target.device == "cuda" else "cuda"
-    job([target.config], other, f"device:{other}")
+    if devices is None or other in devices:
+        job([target.config], other, f"device:{other}")
     tags = {j["id"]: j["tag"] for j in jobs}
-    results = run_jobs(pool, jobs)
-    by_tag = {tags[i]: r for i, r in results.items()}
+    with ThreadPoolExecutor(1 + len(other_builds or {})) as threads:
+        builds = {
+            name: threads.submit(check_with_build, source, target, path) for name, path in (other_builds or {}).items()
+        }
+        localized = threads.submit(localize_in_child, source, target, base) if in_child and base else None
+        results = run_jobs(pool, jobs)
+        by_tag = {tags[i]: r for i, r in results.items()}
+        backends = (
+            {b: keeps_target(by_tag.get(f"backend:{b}", {}), replace(target, config=b)) for b in stages}
+            if localized is None
+            else localized.result()
+        )
+        build_reports = {name: future.result() for name, future in builds.items()}
     reproduced = sum(keeps_target(by_tag.get(f"repeat{i}", {}), target) for i in range(repeats))
-    backends = {b: keeps_target(by_tag.get(f"backend:{b}", {}), replace(target, config=b)) for b in LOCALIZATION}
-    first = next((b for b in LOCALIZATION if backends[b]), None)
-    report = {
+    first = next((b for b in stages if backends[b]), None)
+    return {
         "config": target.config,
         "device": target.device,
         "kind": target.kind,
         "reproduced": f"{reproduced} of {repeats}",
         "backends": backends,
-        "component": COMPONENTS.get(first) if first else None,
+        "component": COMPONENTS.get(first, stage_of(first)) if first else None,
         "other_device": {
             "device": other,
             "mismatch": keeps_target(by_tag.get(f"device:{other}", {}), target),
             "status": by_tag.get(f"device:{other}", {}).get("verdict", {}).get("status"),
-        },
-        "builds": {},
+        }
+        if devices is None or other in devices
+        else None,
+        "builds": build_reports,
     }
-    for name, path in (other_builds or {}).items():
-        report["builds"][name] = check_with_build(source, target, path)
-    return report
+
+
+def localization_configs(name: str) -> tuple[str, ...]:
+    """Return the configurations that localize a difference: the stages of torch.compile, ended by its compiler.
+
+    A compiler other than Inductor takes the place of Inductor under its own configuration.
+    """
+    base = CONFIGS.get(name)
+    if base is None or name in LOCALIZATION or base.backend in LOCALIZATION:
+        return LOCALIZATION
+    return (*(c for c in LOCALIZATION if c != "inductor"), name)
+
+
+def localized_config(base: Config, backend: str) -> Config:
+    """Return a configuration under another backend that keeps the dynamic flag and grad mode of base.
+
+    The mode and the options belong to Inductor and stay only when the backend is Inductor.
+    """
+    inductor = backend == "inductor"
+    return replace(
+        base,
+        name=backend,
+        backend=backend,
+        mode=base.mode if inductor else None,
+        options=base.options if inductor else (),
+        cuda_only=False,
+        cpu_only=False,
+    )
+
+
+def localize_in_child(source: str, target: Target, base: Config) -> dict[str, bool]:
+    """Check a program under each backend of LOCALIZATION with the settings of base, in a child process."""
+    items = [
+        {
+            "source": source,
+            "device": target.device,
+            "config": config_fields(localized_config(base, backend)),
+            "invalid_inputs": target.kind == "accepts-invalid",
+        }
+        for backend in LOCALIZATION
+    ]
+    _, results = check_in_child(items)
+    return {
+        backend: shows_target(result, replace(target, config=backend))
+        for backend, result in zip(LOCALIZATION, results, strict=True)
+    }
+
+
+def shows_target(result: dict, target: Target) -> bool:
+    """Return whether a result of check_in_child shows the target difference, a crash by its signal."""
+    if result.get("status") == "crash":
+        return target.kind.startswith(CRASH) and result.get("exit") == crash_exit(target.kind)
+    return keeps_target({"verdict": result.get("verdict", {})}, target)
 
 
 def check_with_build(source: str, target: Target, python_path: str, timeout: float = 900) -> dict:
     """Check a program under another PyTorch build, given the folders to put first on PYTHONPATH."""
-    folder = Path(os.environ.get("TMPDIR", "/tmp")) / "torchparity-builds"
-    folder.mkdir(parents=True, exist_ok=True)
-    program = folder / f"program_{os.getpid()}_{next(job_ids)}.py"
-    program.write_text(source)
-    package = str(Path(__file__).resolve().parents[1])
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (python_path, package) if p))
-    command = [
-        sys.executable,
-        "-m",
-        "torchparity",
-        "check",
-        str(program),
-        "--device",
-        target.device,
-        "--configs",
-        target.config,
-        "--json",
-    ]
-    if target.kind == "accepts-invalid":
-        command.append("--invalid-inputs")
-    try:
-        done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return {"status": "timeout"}
-    finally:
-        program.unlink(missing_ok=True)
-    version = subprocess.run(
-        [sys.executable, "-c", "import torch; print(torch.__version__)"], env=env, capture_output=True, text=True
-    ).stdout.strip()
-    verdict = _last_json_object(done.stdout)
-    shows = keeps_target({"verdict": verdict}, target) if verdict else False
-    return {"torch": version, "status": verdict.get("status", f"exit {done.returncode}"), "mismatch": shows}
-
-
-def _last_json_object(text: str) -> dict:
-    decoder = json.JSONDecoder()
-    end = len(text.rstrip())
-    start = text.rfind("{", 0, end)
-    while start >= 0:
-        try:
-            value, stop = decoder.raw_decode(text, start)
-        except json.JSONDecodeError:
-            value, stop = None, -1
-        if stop == end and isinstance(value, dict):
-            return value
-        start = text.rfind("{", 0, start)
-    return {}
+    item = {
+        "source": source,
+        "device": target.device,
+        "config": target.config,
+        "invalid_inputs": target.kind == "accepts-invalid",
+    }
+    build, (result,) = check_in_child([item], python_path, timeout)
+    return {"torch": build.get("torch"), "status": result["status"], "mismatch": shows_target(result, target)}

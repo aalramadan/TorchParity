@@ -1,0 +1,1864 @@
+[
+ {
+  "finding": "python-215/errors/python-cpu-1204",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "import torch\n\ndef make_data():\n    return {'nums': [], 'scale': 0.001}\n\ndef fn(x, data):\n    nums_ = data['nums']\n    scale_ = data['scale']\n    x = x + torch.tensor(nums_[:1] or [0], dtype=x.dtype)\n    n1 = f'{scale_:.3f}'\n    n5 = n1[::-1]\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = float(data['scale']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-12911",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'name': 'abc', 'scale': 2.0}\n\ndef fn(x, data):\n    name_ = data['name']\n    scale_ = data['scale']\n    x = x * len(name_)\n    n2 = f'{scale_:.3f}'\n    return ((n2,),)\n\ndef scenario(f, T):\n    x = T.randn(2, 1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = data['scale'] + 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-1567",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'table': {}, 'scale': 1.5}\n\ndef fn(x, data):\n    table_ = data['table']\n    scale_ = data['scale']\n    n0 = f'{scale_:.3f}'\n    x = x + table_.get('name', 1) if isinstance(table_.get('name', 1), (int, float)) else x\n    n9 = n0.isdigit()\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = data['scale'] + 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-179",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    },
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'scale': 2.0}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    n0 = f'{scale_:.3f}'\n    n1 = scale_ ** 2\n    x = x + n1\n    return ((n0,),)\n\ndef scenario(f, T):\n    x = T.randn(1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = data['scale'] + 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-2069",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'scale': 2.0, 'nums': []}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    nums_ = data['nums']\n    x = x + sum(nums_)\n    n0 = f'{scale_:.3f}'\n    return ((n0,),)\n\ndef scenario(f, T):\n    x = T.randn(2, 1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = data['scale'] + 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-2197",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "OPTIONS = [1, 2]\n\ndef make_data():\n    return {'scale': 2.0}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    x = x + len(OPTIONS)\n    n4 = f'{scale_:.3f}'\n    n6 = n4.expandtabs(2)\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(2, 1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = data['scale'] + 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-2840",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "OPTIONS = [1, 2]\n\ndef make_data():\n    return {'scale': 2.0}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    n7 = f'{scale_:.3f}'\n    x = x + len(OPTIONS)\n    return ((n7,),)\n\ndef scenario(f, T):\n    x = T.randn()\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = float(data['scale']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-3929",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'scale': -0.25, 'nums': []}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    nums_ = data['nums']\n    counter = 0\n\n    def inc():\n        nonlocal counter\n        counter += 1\n        return counter\n    n1 = [inc(), inc(), counter]\n    n3 = f'{scale_:.3f}'\n    nums_ += n3\n    n7 = max(n1)\n    x = x * n7\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = float(data['scale']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-737",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "import enum\n\nclass Color(enum.Enum):\n    RED = 1\n    GREEN = 2\n    BLUE = 3\n\ndef make_data():\n    return {'scale': 1.5}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    x = x * Color(1).value\n    n3 = f'{scale_:.3f}'\n    n5, *n6 = n3 if len(n3) else [0]\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = float(data['scale']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-741",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'scale': 0.001}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    n2 = f'{scale_:.3f}'\n    n3 = x.tolist() if x.numel() < 8 else []\n    n9 = n2.count('b')\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = float(data['scale']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-7856",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'f' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'scale': -0.25}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    n2 = abs(scale_)\n    x = x * n2\n    n4 = f'{scale_:.3f}'\n    return ((n4,),)\n\ndef scenario(f, T):\n    x = T.randn()\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = data['scale'] + 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-10198",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/5p/c5psjcbziodybcwqmqjizim7cn4s5jssljh3lbptd4mchyfo6auo.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {}\n\ndef fn(x, data):\n    data['tensor'] = x * 2\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-13969",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/5p/c5psjcbziodybcwqmqjizim7cn4s5jssljh3lbptd4mchyfo6auo.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'pair': (1,)}\n\ndef fn(x, data):\n    pair_ = data['pair']\n    n2, *n3 = pair_ if len(pair_) else [0]\n    x = x * (n2 % 3 + 1)\n    return (x,)\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-14326",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/5p/c5psjcbziodybcwqmqjizim7cn4s5jssljh3lbptd4mchyfo6auo.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "STATE = {'scale': 2, 'calls': 0}\n\ndef make_data():\n    return {}\n\ndef fn(x, data):\n    x = x * STATE['scale']\n    return (x,)\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-15494",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/5p/c5psjcbziodybcwqmqjizim7cn4s5jssljh3lbptd4mchyfo6auo.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {}\n\ndef fn(x, data):\n    data['tensor'] = x * 2\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-6331",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/5p/c5psjcbziodybcwqmqjizim7cn4s5jssljh3lbptd4mchyfo6auo.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "class Tracker:\n\n    def __init__(self):\n        self.log = []\n\n    def __enter__(self):\n        self.log.append('enter')\n        return self\n\n    def __exit__(self, *exc):\n        self.log.append('exit')\n        return False\n\n    def __repr__(self):\n        return f'Tracker({self.log!r})'\n\ndef make_data():\n    return {}\n\ndef fn(x, data):\n    with Tracker() as tr:\n        n0 = len(tr.log)\n    x = x * (n0 % 3 + 1)\n    return (x,)\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-6680",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/5p/c5psjcbziodybcwqmqjizim7cn4s5jssljh3lbptd4mchyfo6auo.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {}\n\ndef fn(x, data):\n    data['tensor'] = x * 2\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-745",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/5p/c5psjcbziodybcwqmqjizim7cn4s5jssljh3lbptd4mchyfo6auo.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {}\n\ndef fn(x, data):\n    data['tensor'] = x * 2\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-8809",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/5p/c5psjcbziodybcwqmqjizim7cn4s5jssljh3lbptd4mchyfo6auo.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "import enum\n\nclass Color(enum.Enum):\n    RED = 1\n    GREEN = 2\n    BLUE = 3\n\ndef make_data():\n    return {}\n\ndef fn(x, data):\n    x = x * Color(2).value\n    return (x,)\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-12130",
+  "bug": "set-of-new-objects",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "AttributeError: 'Point' object has no attribute 'x' (at <string>:8)"
+    }
+   ]
+  },
+  "reduced": "import dataclasses\n\n@dataclasses.dataclass\nclass Point:\n    x: int\n    y: int = 0\n    tags: list = dataclasses.field(default_factory=list)\n\n    def norm1(self):\n        return abs(self.x) + abs(self.y)\n\ndef make_data():\n    return {'count': -5}\n\ndef fn(x, data):\n    count_ = data['count']\n    n0 = Point(count_, count_)\n    n4 = f'{n0}'\n    x = x * (count_ % 3 + 1)\n    return ((n4,),)\n\ndef scenario(f, T):\n    x = T.randn(1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-12403",
+  "bug": "set-of-new-objects",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "AttributeError: 'Point' object has no attribute 'x' (at <string>:8)"
+    }
+   ]
+  },
+  "reduced": "import dataclasses\n\n@dataclasses.dataclass\nclass Point:\n    x: int\n    y: int = 0\n    tags: list = dataclasses.field(default_factory=list)\n\n    def norm1(self):\n        return abs(self.x) + abs(self.y)\nCOUNTER = 0\n\ndef make_data():\n    return {'count': 7}\n\ndef fn(x, data):\n    count_ = data['count']\n    n1 = Point(count_, count_)\n    x = x.reshape(-1)\n    x = x + COUNTER\n    n6 = f'{n1}'\n    n8 = sum((1 for v in n6 if v))\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn()\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-12413",
+  "bug": "set-of-new-objects",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "AttributeError: 'Point' object has no attribute 'x' (at <string>:8)"
+    },
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "AttributeError: 'Point' object has no attribute 'x' (at <string>:8)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "AttributeError: 'Point' object has no attribute 'x' (at <string>:8)"
+    }
+   ]
+  },
+  "reduced": "import dataclasses\n\n@dataclasses.dataclass\nclass Point:\n    x: int\n    y: int = 0\n    tags: list = dataclasses.field(default_factory=list)\n\n    def norm1(self):\n        return abs(self.x) + abs(self.y)\nOPTIONS = [1, 2]\n\ndef make_data():\n    return {}\n\ndef fn(x, data):\n    n0 = len(x.shape)\n    n2 = Point(n0, n0)\n    x = x + len(OPTIONS)\n    n8 = f'{n2}'\n    return ((n8,),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-15363",
+  "bug": "set-of-new-objects",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "AttributeError: 'Point' object has no attribute 'x' (at <string>:8)"
+    }
+   ]
+  },
+  "reduced": "import dataclasses\n\n@dataclasses.dataclass\nclass Point:\n    x: int\n    y: int = 0\n    tags: list = dataclasses.field(default_factory=list)\n\n    def norm1(self):\n        return abs(self.x) + abs(self.y)\n\nclass Meter:\n\n    def __get__(self, obj, objtype=None):\n        return 7 if obj is None else obj.value * 10\n\nclass WithMeter:\n    meter = Meter()\n\n    def __init__(self, value):\n        self.value = value\n\n    def __repr__(self):\n        return f'WithMeter({self.value!r})'\n\ndef make_data():\n    return {'count': 8}\n\ndef fn(x, data):\n    count_ = data['count']\n    n1 = WithMeter(count_).meter\n    n4 = Point(n1, count_)\n    n7 = f'{n4}'\n    x = x.reshape(-1)\n    return ((n7,),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-8367",
+  "bug": "set-of-new-objects",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "AttributeError: 'Point' object has no attribute 'x' (at <string>:8)"
+    }
+   ]
+  },
+  "reduced": "import dataclasses\nimport math\n\n@dataclasses.dataclass\nclass Point:\n    x: int\n    y: int = 0\n    tags: list = dataclasses.field(default_factory=list)\n\n    def norm1(self):\n        return abs(self.x) + abs(self.y)\n\ndef make_data():\n    return {'scale': 0.001, 'count': 0}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    count_ = data['count']\n    n0 = Point(count_, count_)\n    x = x * math.cos(scale_)\n    n10 = f'{n0}'\n    return ((n10,),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-8900",
+  "bug": "set-of-new-objects",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "AttributeError: 'Point' object has no attribute 'x' (at <string>:8)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/5p/c5psjcbziodybcwqmqjizim7cn4s5jssljh3lbptd4mchyfo6auo.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "import dataclasses\nimport math\n\n@dataclasses.dataclass\nclass Point:\n    x: int\n    y: int = 0\n    tags: list = dataclasses.field(default_factory=list)\n\n    def norm1(self):\n        return abs(self.x) + abs(self.y)\n\ndef make_data():\n    return {'scale': -0.25, 'count': -2}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    count_ = data['count']\n    x = x * (count_ % 3 + 1)\n    n1 = math.floor(scale_)\n    n2 = Point(n1, count_)\n    n5 = f'{n2}'\n    return ((n5,),)\n\ndef scenario(f, T):\n    x = T.randn(1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-11256",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
+    }
+   ]
+  },
+  "reduced": "OPTIONS = [1, 2]\n\ndef make_data():\n    return {'count': -1}\n\ndef fn(x, data):\n    count_ = data['count']\n    x = x + len(OPTIONS)\n    n2 = min(count_, count_, 3)\n    n8 = n2 ** 2\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn()\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['count'] = float(data['count']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-11910",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
+    }
+   ]
+  },
+  "reduced": "OPTIONS = [1, 2]\n\ndef make_data():\n    return {'count': -2}\n\ndef fn(x, data):\n    count_ = data['count']\n    n0 = count_ * 0.001\n    x = x + len(OPTIONS)\n    n7 = n0 ** 2\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['count'] = data['count'] + 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-12345",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
+    }
+   ]
+  },
+  "reduced": "import math\n\ndef make_data():\n    return {'scale': -0.25, 'count': -1}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    count_ = data['count']\n    n4 = math.ceil(scale_)\n    x = x * n4\n    n6 = count_ ** 2\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['count'] = float(data['count']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-3696",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'flag': True, 'scale': -0.25}\n\ndef fn(x, data):\n    flag_ = data['flag']\n    scale_ = data['scale']\n    n1 = scale_ ** 2\n    x = x.sum() if flag_ else x.mean()\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = float(data['scale']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-9127",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'scale': 1.5}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    n1 = -scale_\n    n3 = n1 ** 2\n    n5 = bool(x.sum() > 0)\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(2, 1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['scale'] = data['scale'] + 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-13115",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/gn/cgndsmebzzjesh67qkqkwwqtgmjny23ewzur4eh7sz6epfzm3p4r.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {}\n\ndef fn(x, data):\n    n2 = bool(x.sum() > 0)\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-3497",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/gn/cgndsmebzzjesh67qkqkwwqtgmjny23ewzur4eh7sz6epfzm3p4r.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {}\n\ndef fn(x, data):\n    n5 = bool(x.sum() > 0)\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-712",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/gn/cgndsmebzzjesh67qkqkwwqtgmjny23ewzur4eh7sz6epfzm3p4r.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {}\n\ndef fn(x, data):\n    n6 = bool(x.sum() > 0)\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-10730",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: AttributeError: type object 'TensorReferenceAnalysis' has no attribute 'python_mod' (at interp.py:173)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'count': 7}\n\ndef fn(x, data):\n    count_ = data['count']\n    x = x * (count_ % 3 + 1)\n    return (x,)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['count'] = float(data['count']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-2515",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: AttributeError: type object 'TensorReferenceAnalysis' has no attribute 'python_mod' (at interp.py:173)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'count': 7}\n\ndef fn(x, data):\n    count_ = data['count']\n    x = x * (count_ % 3 + 1)\n    return (x,)\n\ndef scenario(f, T):\n    x = T.randn()\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['count'] = float(data['count']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-12827",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: AttributeError: type object 'TensorReferenceAnalysis' has no attribute 'python_mod' (at interp.py:173)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'count': 8}\n\ndef fn(x, data):\n    count_ = data['count']\n    x = x * (count_ % 3 + 1)\n    return (x,)\n\ndef scenario(f, T):\n    x = T.randn(1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['count'] = float(data['count']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-1855",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: AttributeError: type object 'TensorReferenceAnalysis' has no attribute 'python_mod' (at interp.py:173)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'count': 1}\n\ndef fn(x, data):\n    count_ = data['count']\n    n0 = count_ // -1\n    x = x * (n0 % 3 + 1)\n    return (x,)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['count'] = float(data['count']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-11074",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[3][1][1]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '[[...]]', compiled '[[[...]]]'"
+      },
+      {
+       "path": "[3][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '[[...]]', compiled '[[[...]]]'"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'nums': [9]}\n\ndef fn(x, data):\n    nums_ = data['nums']\n    n0 = '-'.join(map(str, nums_))\n    nums_[0] = nums_\n    data['tensor'] = x * 2\n    return ((n0,),)\n\ndef scenario(f, T):\n    x = T.randn()\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-11155",
+  "bug": "max-int-tensor",
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[0][1][2]",
+       "kind": "type",
+       "severity": "gross",
+       "detail": "uncompiled False, compiled tensor () bool"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'count': 6}\n\ndef fn(x, data):\n    count_ = data['count']\n    n2 = [t.sum() for t in x.unbind(0)] if x.dim() else []\n    n4 = count_ in n2\n    return ((n4,),)\n\ndef scenario(f, T):\n    x = T.randn(1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-11623",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[1]['words'][0]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('dict', (\"'a'\", \"'b'\", \"'scale'\")), compiled ('dict', (\"'scale'\",))"
+      },
+      {
+       "path": "[1]['words'][0]['a']",
+       "kind": "structure",
+       "severity": "gross",
+       "detail": "uncompiled has [1]['words'][0]['a'] (4), compiled has [1]['words'][0]['scale'] (False)"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'table': {'b': []}, 'words': ['dd']}\n\ndef fn(x, data):\n    table_ = data['table']\n    words_ = data['words']\n    n0 = isinstance(table_, int)\n    words_[0] = table_\n    table_['scale'] = n0\n    x = x + x.shape[0] if x.dim() else x\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data)]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-11936",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[6][1][0]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"[[...], 'a', 'b', 'c', [...]]\", compiled \"[[[...], 'a', 'b', 'c', [...]], 'a', 'b', 'c', [...]]\""
+      },
+      {
+       "path": "[9][1][0]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"['b', 'c', [...], 'a', 'b', 'c', [...]]\", compiled \"['b', 'c', ['b', 'c', [...], 'a', 'b', 'c', [...]], 'a', 'b', 'c', [...]]\""
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'nums': []}\n\ndef fn(x, data):\n    nums_ = data['nums']\n    nums_.append(nums_)\n    n1 = repr(nums_)\n    n2 = x.tolist() if x.numel() < 8 else []\n    return ((n1,),)\n\ndef scenario(f, T):\n    x = T.randn()\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    observed += [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-13074",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[0][1][2]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"{'a': 3, 'b': 'x', 'flag': False, 'table': {...}, 'tags': set(), 'raw': b''}\", compiled \"{'a': 3, 'b': 'x', 'flag': False, 'table': {'a': 3, 'b': 'x', 'flag': False,..."
+      },
+      {
+       "path": "[3][1][2]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"{'a': 3, 'b': 'x', 'flag': False, 'table': {...}, 'tags': set(), 'raw': b''}\", compiled \"{'a': 3, 'b': 'x', 'flag': False, 'table': {'a': 3, 'b': 'x', 'flag': False,..."
+      },
+      {
+       "path": "[6][1][2]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"{'a': 3, 'b': 'x', 'flag': False, 'table': {...}, 'tags': set(), 'raw': b''}\", compiled \"{'a': 3, 'b': 'x', 'flag': False, 'table': {'a': 3, 'b': 'x', 'flag': False,..."
+      },
+      {
+       "path": "[9][1][2]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"{'a': 3, 'b': 'x', 'flag': False, 'table': {...}, 'tags': set(), 'raw': b''}\", compiled \"{'a': 3, 'b': 'x', 'flag': False, 'table': {'a': 3, 'b': 'x', 'flag': False,..."
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'table': {}}\n\ndef fn(x, data):\n    table_ = data['table']\n    counter = 0\n    table_.update(data)\n\n    def gen(n):\n        for i in range(n):\n            yield (i * i)\n    n6 = list(gen(counter % 6))\n    x = x + len(n6)\n    n8 = str(table_)\n    return ((n8,),)\n\ndef scenario(f, T):\n    x = T.randn(2, 1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-14759",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[6][1][0]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"{'count': 4, 'nums': [5], 'pair': (1, 'p'), 'name': '', 'raw': b'', 'flag': ..., compiled \"{'count': 4, 'nums': [5], 'pair': (1, 'p'), 'name': '', 'raw': b'', 'flag': ..."
+      },
+      {
+       "path": "[6][1][1]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"{'Count': 4, 'Nums': [5], 'Pair': (1, 'P'), 'Name': '', 'Raw': B'', 'Flag': ..., compiled \"{'Count': 4, 'Nums': [5], 'Pair': (1, 'P'), 'Name': '', 'Raw': B'', 'Flag': ..."
+      }
+     ]
+    },
+    {
+     "config": "aot_eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[6][1][0]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"{'count': 4, 'nums': [5], 'pair': (1, 'p'), 'name': '', 'raw': b'', 'flag': ..., compiled \"{'count': 4, 'nums': [5], 'pair': (1, 'p'), 'name': '', 'raw': b'', 'flag': ..."
+      },
+      {
+       "path": "[6][1][1]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"{'Count': 4, 'Nums': [5], 'Pair': (1, 'P'), 'Name': '', 'Raw': B'', 'Flag': ..., compiled \"{'Count': 4, 'Nums': [5], 'Pair': (1, 'P'), 'Name': '', 'Raw': B'', 'Flag': ..."
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'count': 4, 'table': {}}\n\ndef fn(x, data):\n    count_ = data['count']\n    x = x * (count_ % 3 + 1)\n    n1 = repr(data)\n    n2 = n1.title()\n    return ((n2,),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    observed += [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    data['table']['c'] = 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-15146",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[3][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'a'\", \"'b'\", \"'c'\")), compiled ('set', (\"'a'\", \"'b'\"))"
+      },
+      {
+       "path": "[6][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'a'\", \"'b'\", \"'c'\")), compiled ('set', (\"'a'\", \"'b'\"))"
+      },
+      {
+       "path": "[9][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'a'\", \"'b'\", \"'c'\")), compiled ('set', (\"'a'\", \"'b'\"))"
+      }
+     ]
+    },
+    {
+     "config": "aot_eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[3][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'a'\", \"'b'\", \"'c'\")), compiled ('set', (\"'a'\", \"'b'\"))"
+      },
+      {
+       "path": "[6][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'a'\", \"'b'\", \"'c'\")), compiled ('set', (\"'a'\", \"'b'\"))"
+      },
+      {
+       "path": "[9][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'a'\", \"'b'\", \"'c'\")), compiled ('set', (\"'a'\", \"'b'\"))"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'table': {}, 'pair': ()}\n\ndef fn(x, data):\n    table_ = data['table']\n    pair_ = data['pair']\n    n0 = set(table_)\n    n1, *n2 = pair_ if len(pair_) else [0]\n    x = x + len(n2)\n    return ((n0,),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    data['table']['c'] = 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-15497",
+  "bug": "max-int-float",
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[6][1][3]",
+       "kind": "type",
+       "severity": "gross",
+       "detail": "uncompiled 2, compiled 2.0"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "COUNTER = 0\n\ndef make_data():\n    return {'count': 7, 'tags': {0, 2}}\n\ndef fn(x, data):\n    count_ = data['count']\n    tags_ = data['tags']\n    n1 = sorted(tags_)\n    n2 = []\n    for v in n1:\n        if v == count_:\n            break\n        n2.append(v)\n    else:\n        n2.append(-1)\n    n4 = min(v, count_, 3)\n    x = x + COUNTER\n    return ((n4,),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    observed += [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    data['count'] = float(data['count']) / 2\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-5133",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[3][1][0]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'a'\", \"'b'\", \"'c'\")), compiled ('set', (\"'a'\", \"'b'\"))"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'table': {}}\n\ndef fn(x, data):\n    table_ = data['table']\n    n1 = set(table_)\n    x = x.reshape(-1)\n    return ((n1,),)\n\ndef scenario(f, T):\n    x = T.randn(1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    data['table']['c'] = 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-6619",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[6][1][2]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('list', 59), compiled ('list', 91)"
+      },
+      {
+       "path": "[6][1][2][30]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '.', compiled \"'\""
+      },
+      {
+       "path": "[6][1][2][31]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '.', compiled 'c'"
+      },
+      {
+       "path": "[6][1][2][32]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '.', compiled 'c'"
+      }
+     ]
+    },
+    {
+     "config": "aot_eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[6][1][2]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('list', 59), compiled ('list', 91)"
+      },
+      {
+       "path": "[6][1][2][30]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '.', compiled \"'\""
+      },
+      {
+       "path": "[6][1][2][31]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '.', compiled 'c'"
+      },
+      {
+       "path": "[6][1][2][32]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '.', compiled 'c'"
+      }
+     ]
+    },
+    {
+     "config": "inductor",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[6][1][2]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('list', 59), compiled ('list', 91)"
+      },
+      {
+       "path": "[6][1][2][30]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '.', compiled \"'\""
+      },
+      {
+       "path": "[6][1][2][31]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '.', compiled 'c'"
+      },
+      {
+       "path": "[6][1][2][32]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled '.', compiled 'c'"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import itertools\nimport math\n\ndef make_data():\n    return {'words': [], 'pair': (), 'count': -5}\n\ndef fn(x, data):\n    words_ = data['words']\n    pair_ = data['pair']\n    count_ = data['count']\n    n1 = list(itertools.chain.from_iterable([pair_, words_]))\n    n3 = repr(n1)\n    n5 = math.pi * count_\n    n7 = n3[count_ % 3:]\n    x = x * math.cos(n5)\n    words_.append(words_)\n    n9, *n10 = n7 if len(n7) else [0]\n    return ((n10,),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    observed += [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-6694",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[0][1][4]['table']",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('dict', (\"'a'\", \"'b'\", '-3', '4', '3', '2', '1', '0')), compiled ('dict', (\"'a'\", \"'b'\"))"
+      },
+      {
+       "path": "[0][1][4]['table'][-3]",
+       "kind": "structure",
+       "severity": "gross",
+       "detail": "uncompiled has [0][1][4]['table'][-3] (1), compiled has [1] (('dict', (\"'flag'\", \"'tags'\", \"'nums'\", \"'pair'\", \"'table'\")))"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import collections\nimport enum\n\nclass Color(enum.Enum):\n    RED = 1\n    GREEN = 2\n    BLUE = 3\n\ndef make_data():\n    return {'nums': [], 'table': {}}\n\ndef fn(x, data):\n    nums_ = data['nums']\n    table_ = data['table']\n    n0 = collections.OrderedDict(data)\n    x = x * Color(2).value\n    n1 = table_ | n0\n    n3 = list(range(5))[::-1]\n    n5 = collections.Counter(nums_) + collections.Counter(n3)\n    table_ |= n5\n    return ((n1,),)\n\ndef scenario(f, T):\n    x = T.randn()\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-8110",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[3][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'b'\",)), compiled ('set', (\"'a'\", \"'b'\"))"
+      },
+      {
+       "path": "[6][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'b'\",)), compiled ('set', (\"'a'\", \"'b'\"))"
+      }
+     ]
+    },
+    {
+     "config": "aot_eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[3][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'b'\",)), compiled ('set', (\"'a'\", \"'b'\"))"
+      },
+      {
+       "path": "[6][1][4]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled ('set', (\"'b'\",)), compiled ('set', (\"'a'\", \"'b'\"))"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import math\n\ndef make_data():\n    return {'scale': 0.001, 'table': {'a': 0}}\n\ndef fn(x, data):\n    scale_ = data['scale']\n    table_ = data['table']\n    n0 = set(table_)\n    n1 = math.ldexp(scale_, 2)\n    x.add_(n1)\n    return ((n0,),)\n\ndef scenario(f, T):\n    x = T.randn(2, 1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    data['table'].pop('a', None)\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/findings/python-cpu-8304",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[3][1][0]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"ccc-bb-['a', 'ccc', 'bb', [...], [...]]-['a', 'ccc', 'bb', [...], [...]]\", compiled \"ccc-bb-['a', 'ccc', 'bb', ['a', 'ccc', 'bb', [...], [...]], [...]]-['a', 'cc..."
+      },
+      {
+       "path": "[6][1][0]",
+       "kind": "python",
+       "severity": "gross",
+       "detail": "uncompiled \"ccc-bb-['a', 'ccc', 'bb', [...], [...], [...]]-['a', 'ccc', 'bb', [...], [....., compiled \"ccc-bb-['a', 'ccc', 'bb', ['a', 'ccc', 'bb', [...], ['a', 'ccc', 'bb', [...]..."
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import collections\n\ndef make_data():\n    return {'count': 4, 'words': []}\n\ndef fn(x, data):\n    count_ = data['count']\n    words_ = data['words']\n    words_.insert(count_, words_)\n    n0 = collections.defaultdict(int, data)\n    n0['tensor'] = x * 2\n    n4, *n5 = words_ if len(words_) else [0]\n    n7 = '-'.join(map(str, n5))\n    return ((n7,),)\n\ndef scenario(f, T):\n    x = T.randn(1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data)), T.snap(data), T.snap(())]\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-12266",
+  "bug": "set-of-new-objects",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "AttributeError: 'Box' object has no attribute 'value' (at torchparity_program_179.py:51)"
+    }
+   ]
+  },
+  "reduced": "class Box:\n    count = 0\n\n    def __init__(self, value):\n        self.value = value\n        Box.count += 1\n\n    @property\n    def double(self):\n        return self.value * 2\n\n    def __getitem__(self, i):\n        return self.value + i\n\n    def __len__(self):\n        return 3\n\n    def __iter__(self):\n        return iter([self.value, self.value + 1])\n\n    def __eq__(self, other):\n        return isinstance(other, Box) and self.value == other.value\n\n    def __hash__(self):\n        return hash(self.value)\n\n    def __repr__(self):\n        return f'Box({self.value!r})'\n\n    def __lt__(self, other):\n        return self.value < other.value\n\n    def __contains__(self, v):\n        return v == self.value\n\n    def __bool__(self):\n        return bool(self.value)\n\n    def bump(self, k=1):\n        self.value += k\n        return self\n\ndef make_data():\n    return {'count': -1, 'tags': set()}\n\ndef fn(x, data):\n    count_ = data['count']\n    tags_ = data['tags']\n    x = x + x.shape[0] if x.dim() else x\n    n6 = Box(count_)\n    tags_.add(n6)\n    return ((),)\n\ndef scenario(f, T):\n    x = T.randn(1)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-7007",
+  "bug": "set-of-new-objects",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "AttributeError: 'SubBox' object has no attribute 'value' (at torchparity_program_3241.py:51)"
+    }
+   ]
+  },
+  "reduced": "class Box:\n    count = 0\n\n    def __init__(self, value):\n        self.value = value\n        Box.count += 1\n\n    @property\n    def double(self):\n        return self.value * 2\n\n    def __getitem__(self, i):\n        return self.value + i\n\n    def __len__(self):\n        return 3\n\n    def __iter__(self):\n        return iter([self.value, self.value + 1])\n\n    def __eq__(self, other):\n        return isinstance(other, Box) and self.value == other.value\n\n    def __hash__(self):\n        return hash(self.value)\n\n    def __repr__(self):\n        return f'Box({self.value!r})'\n\n    def __lt__(self, other):\n        return self.value < other.value\n\n    def __contains__(self, v):\n        return v == self.value\n\n    def __bool__(self):\n        return bool(self.value)\n\n    def bump(self, k=1):\n        self.value += k\n        return self\n\nclass SubBox(Box):\n\n    def bump(self, k=1):\n        return super().bump(2 * k)\n\n    @classmethod\n    def make(cls, v):\n        return cls(v)\n\n    @staticmethod\n    def twice(v):\n        return 2 * v\n\ndef make_data():\n    return {'tags': set(), 'nums': []}\n\ndef fn(x, data):\n    tags_ = data['tags']\n    nums_ = data['nums']\n    n0 = -1\n    n1 = SubBox.make(n0)\n    tags_.add(n1)\n    x = x + sum(nums_)\n\ndef scenario(f, T):\n    x = T.randn(2, 1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-739",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "InductorError: ImportError: /tmp/torchinductor_texlive/6v/c6vs43wi7rlgk7faibfyca4x7egu57qrj5uuh3sujizaj7xaf4jc.main.so: file too short (at <frozen importlib._bootstrap>:491)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'count': 5}\n\ndef fn(x, data):\n    count_ = data['count']\n    x.add_(count_)\n\ndef scenario(f, T):\n    x = T.randn(2, 3, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "python-215/errors/python-cpu-820",
+  "bug": "format-code-dynamic",
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "eager",
+     "kind": "error",
+     "error": "InternalTorchDynamoError: ValueError: Unknown format code 'd' for object of type 'str' (at lazy.py:706)"
+    }
+   ]
+  },
+  "reduced": "def make_data():\n    return {'count': 9}\n\ndef fn(x, data):\n    count_ = data['count']\n    n1 = f'{count_:05d}'\n    n3 = dict(enumerate(n1))\n    n5 = x.tolist() if x.numel() < 8 else []\n\ndef scenario(f, T):\n    x = T.randn(1, 2)\n    data = make_data()\n    observed = [T.snap(f(x, data))]\n    data['count'] = data['count'] + 1\n    observed += [T.snap(f(x, data))]\n    return observed\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-1043",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a9, a10):\n    a9[a10] = -1.5\n\ndef inputs(T):\n    T.randn(1, 1, 1, dtype=torch.float64)[..., ::2]\n    T.mask(1, 1, 1)[1:]\n    T.mask(1)\n    T.randn(1, dtype=torch.float64).expand(24)\n    T.mask(1)[..., ::2]\n    T.randn(1, dtype=torch.float64)[..., ::2]\n    a9 = T.randn(1, 1, dtype=torch.float64).expand(2, 24)\n    a10 = T.perm(2)[:2]\n    T.mask(2, 1)\n    return (a9, a10)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-1097",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 3\n\ndef fn(a0, a4):\n    a0[a4] = 0.5\n    v0 = torch.floor_divide(a0, -0.0)\n    return (v0,)\n\ndef inputs(T):\n    a0 = T.special(1, 1, 1, dtype=torch.float32).expand(17, 17, 3)\n    T.special(1, 2, dtype=torch.float32)\n    T.perm(1)[:11]\n    a4 = T.mask(17, 17, 3)\n    T.special(1, 1, 1, dtype=torch.float32)[..., ::2]\n    T.special(1, 1, 1, dtype=torch.float32)\n    T.special(1, 1, 1, dtype=torch.float32)\n    T.mask(1, 1, 1)\n    T.special(1, 1, dtype=torch.float32)[1:]\n    T.special(1, 1, 1, dtype=torch.float32)\n    return (a0, a4)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-204",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a10, a14, a19):\n    a10.index_fill_(0, a14, 0.1)\n    v3 = torch.sgn(a19)\n    return (v3,)\n\ndef inputs(T):\n    T.special(1, dtype=torch.float32)\n    T.special(1, dtype=torch.float32)\n    T.special(2, 1, 1, dtype=torch.float32)[..., ::2]\n    T.perm(1)[:2]\n    T.special(1, dtype=torch.float32)[1:]\n    T.rand(2).argsort(dim=0).narrow(0, 0, 2)\n    a10 = T.special(1, dtype=torch.float32).expand(3)\n    T.special(2, 1, dtype=torch.float32)\n    T.perm(1)[:2]\n    a14 = T.randint(0, 1, 1)\n    T.special(1, dtype=torch.float32)[1:]\n    T.rand(2).argsort(dim=0).narrow(0, 0, 2)\n    T.special(1, dtype=torch.float32).expand(2)\n    T.special(1, dtype=torch.float32)\n    a19 = T.special(2, dtype=torch.float32)[..., ::2]\n    T.mask(1)[..., ::2]\n    return (a10, a14, a19)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-302",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a0, a1, a3):\n    a0.index_put_((a1,), a3, accumulate=False)\n\ndef inputs(T):\n    a0 = T.tensor([[-1.1258398294448853, -1.152360200881958, -0.2505785822868347, -0.4338788092136383, 0.8487103581428528, 0.6920091509819031, -0.31601276993751526, -2.1152193546295166, 0.32227492332458496, -1.2633347511291504, 0.34998318552970886, 0.30813392996788025, 0.11984150856733322, 1.237657904624939, 1.1167771816253662, -0.2472781538963318]], dtype=torch.float64).expand(3, 16)\n    a1 = T.tensor([0, 1, 2], dtype=torch.int64)[:1]\n    a3 = T.tensor([[0.7935083508491516, 0.5988394618034363, -1.5550950765609741, -0.3413603901863098, 1.85300612449646, 0.46809640526771545, -0.1577124446630478, 1.4436601400375366, 0.18347793817520142, 1.3893661499023438, 1.586334228515625, 0.946298360824585, -0.843676745891571, 0.9318265914916992, 1.2590092420578003, 2.0049805641174316]], dtype=torch.float64)\n    T.tensor([[0.03171950578689575, 0.20812976360321045, 0.9297990202903748, 0.7231091856956482, 0.7423362731933594, 0.5262957811355591, 0.24365824460983276, 0.584592342376709, 0.033152639865875244, 0.13871687650680542, 0.242235004901886, 0.815468966960907, 0.793160617351532, 0.2782524824142456, 0.48195880651474, 0.8197803497314453], [0.9970665574073792, 0.6984410881996155, 0.5675464272499084, 0.8352431654930115, 0.2055988311767578, 0.593172013759613, 0.11234724521636963, 0.1534569263458252, 0.24170821905136108, 0.7262365221977234, 0.7010802030563354, 0.2038237452507019, 0.6510535478591919, 0.7744860053062439, 0.4368913173675537, 0.5190907716751099], [0.6158523559570312, 0.8101882934570312, 0.9800970554351807, 0.1146882176399231, 0.3167651295661926, 0.6965049505233765, 0.9142746925354004, 0.9351036548614502, 0.9411783814430237, 0.5995072722434998, 0.06520867347717285, 0.5459962487220764, 0.18719732761383057, 0.03402292728424072, 0.944246232509613, 0.8801798820495605]], dtype=torch.float32).argsort(dim=0).narrow(0, 0, 1)\n    T.tensor([[-1.4560703039169312]], dtype=torch.float64)\n    T.tensor([[True, True, True, True, True, True, False, True, False, True, False, False, True, True, False, False, False, False, False, True, False, True, True, True, True, True, True, True, False, True, True, False]], dtype=torch.bool)[..., ::2]\n    T.tensor([0], dtype=torch.int64)[:1]\n    T.tensor([0, 0, 0], dtype=torch.int64)\n    T.tensor([0], dtype=torch.int64)[:1]\n    T.tensor([[[False]], [[True]]], dtype=torch.bool)\n    T.tensor([[True]], dtype=torch.bool).transpose(-1, -2)\n    return (a0, a1, a3)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-360",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a0):\n    v0 = torch.deg2rad(a0)\n    a0[:, 0:] = -0.0\n    return (v0,)\n\ndef inputs(T):\n    a0 = T.tensor([[1.5409960746765137]], dtype=torch.float64).expand(3, 1)\n    T.tensor([1, 2, 0], dtype=torch.int64)[:1]\n    T.tensor([[True], [False], [True]], dtype=torch.bool)\n    T.tensor([0], dtype=torch.int64)[:1]\n    T.tensor([0, 0], dtype=torch.int64)\n    T.tensor([[True], [False], [True]], dtype=torch.bool)\n    return (a0,)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-717",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor-freezing",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    }
+   ]
+  },
+  "reduced": "import torch\nimport torch.nn.functional as F\nGRAD = False\nCALLS = 1\n\ndef fn(a0, a1):\n    a0[a1] += 1\n    v0 = F.rms_norm(a0, (32,), None, eps=0.1)\n    return (v0,)\n\ndef inputs(T):\n    a0 = T.tensor([1.5409960746765137], dtype=torch.float32).expand(32)\n    a1 = T.tensor([3, 24, 9, 14, 29, 0, 31, 23, 20, 18, 2, 22, 28, 1, 12, 26, 11, 6, 4, 5, 19, 16, 17, 21, 10, 13, 27, 25, 7, 15, 8, 30], dtype=torch.int64)[:3]\n    T.tensor([True, True, False, False, False, False, True, False, True, True, True, False, False, True, True, False, False, False, False, False, True, False, True, True, True, False, False, True, False, False, True, False], dtype=torch.bool)\n    return (a0, a1)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-917",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    },
+    {
+     "config": "inductor-freezing",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: more than one element of the written-to tensor refers to a single memory location (at _meta_registrations.py:780)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a9):\n    a9[:-1, 7:, None, 2:] *= -0.0\n\ndef inputs(T):\n    T.mask(2, 1, 1, 1).contiguous(memory_format=torch.channels_last)\n    T.randn(2, 1, 1, 1, dtype=torch.float16)\n    T.mask(2, 1, 1, 1)[..., ::2]\n    T.mask(2, 1, 1, 1)\n    T.perm(2)[:2]\n    T.mask(2, 1, 1, 1)\n    a9 = T.randn(1, 17, 4, 3, dtype=torch.float16).expand(2, 17, 4, 3)\n    T.randn(1, 1, 1, 1, dtype=torch.float16)\n    T.perm(2)[:2]\n    T.mask(2, 1, 1, 1)\n    return (a9,)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-648",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "AssertionError: incorrect out shape after application of ViewMeta sequence: (24, 31) (actual) vs (12, 31) (expected) (at functional_utils.py:350)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "AssertionError: incorrect out shape after application of ViewMeta sequence: (24, 31) (actual) vs (12, 31) (expected) (at functional_utils.py:350)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "AssertionError: incorrect out shape after application of ViewMeta sequence: (24, 31) (actual) vs (12, 31) (expected) (at functional_utils.py:350)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a0, a1, a3):\n    v0 = a0.movedim(0, 1)\n    a1[a3] = 0.1\n    return (v0,)\n\ndef inputs(T):\n    a0 = T.randn(31, 24, dtype=torch.bfloat16)[..., ::2]\n    a1 = a0[1:]\n    a3 = T.mask(1, 1).expand(30, 12)\n    T.randint(0, 1, 1)\n    T.randint(0, 1, 1)\n    T.randint(0, 1, 1)\n    return (a0, a1, a3)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-834",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "AssertionError: incorrect out shape after application of ViewMeta sequence: (4, 2, 5, 1) (actual) vs (4, 2, 1, 2) (expected) (at functional_utils.py:350)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "AssertionError: incorrect out shape after application of ViewMeta sequence: (4, 2, 5, 1) (actual) vs (4, 2, 1, 2) (expected) (at functional_utils.py:350)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "AssertionError: incorrect out shape after application of ViewMeta sequence: (4, 2, 5, 1) (actual) vs (4, 2, 1, 2) (expected) (at functional_utils.py:350)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 2\n\ndef fn(a0, a1, a2):\n    v0 = a0[::2, ::3, :, ::3]\n    a1.mul_(a2)\n    return (v0,)\n\ndef inputs(T):\n    a0 = T.randn(2, 1, 2, 1, dtype=torch.float32).transpose(-1, -2)\n    a1 = a0[1:]\n    a2 = T.randn(1, 1, 1, 1, dtype=torch.float32).transpose(-1, -2)\n    T.randn(1, 1, 1, 1, dtype=torch.float32)\n    T.mask(1, 1, 1, 1)\n    return (a0, a1, a2)\n"
+ },
+ {
+  "finding": "tensor-215/findings/tensor-cpu-316",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[1]['grads'][0]",
+       "kind": "type",
+       "severity": "gross",
+       "detail": "uncompiled tensor (4, 4, 1, 2) float32, compiled None"
+      }
+     ]
+    },
+    {
+     "config": "inductor",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[1]['grads'][0]",
+       "kind": "type",
+       "severity": "gross",
+       "detail": "uncompiled tensor (4, 4, 1, 2) float32, compiled None"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import torch\nimport torch.nn.functional as F\nGRAD = True\nCALLS = 1\n\ndef fn(a0, a1, a3):\n    a0.masked_fill_(a3, 2)\n    v2 = F.group_norm(a0, 1)\n    v4 = torch.fmax(a1, v2)\n    return (v4,)\n\ndef inputs(T):\n    a0 = T.tensor([[[[-1.1258398294448853, -1.152360200881958]], [[-0.2505785822868347, -0.4338788092136383]], [[0.8487103581428528, 0.6920091509819031]], [[-0.31601276993751526, -2.1152193546295166]]], [[[0.32227492332458496, -1.2633347511291504]], [[0.34998318552970886, 0.30813392996788025]], [[0.11984150856733322, 1.237657904624939]], [[1.1167771816253662, -0.2472781538963318]]], [[[-1.3526537418365479, -1.6959311962127686]], [[0.5666506290435791, 0.7935083508491516]], [[0.5988394618034363, -1.5550950765609741]], [[-0.3413603901863098, 1.85300612449646]]], [[[0.750189483165741, -0.5854975581169128]], [[-0.1733967512845993, 0.18347793817520142]], [[1.3893661499023438, 1.586334228515625]], [[0.946298360824585, -0.843676745891571]]]], dtype=torch.float32, requires_grad=True).contiguous(memory_format=torch.channels_last)\n    a1 = T.tensor([[[[-0.6135830879211426, 0.03159274160861969]], [[-0.4926769733428955, 0.2484147548675537]], [[0.4396958351135254, 0.11241118609905243]], [[0.6407923698425293, 0.441156268119812]]], [[[-0.10230965167284012, 0.7924439907073975]], [[-0.28966769576072693, 0.05250748619437218]], [[0.5228604674339294, 2.3022053241729736]], [[-1.4688938856124878, -1.586688756942749]]], [[[-0.6730899214744568, 0.8728312253952026]], [[1.0553574562072754, 0.17784371972084045]], [[-0.23033547401428223, -0.3917543888092041]], [[0.5432947278022766, -0.3951575458049774]]], [[[-0.4462171792984009, 0.7440207004547119]], [[1.5209795236587524, 3.4105026721954346]], [[-1.5311843156814575, -1.2341350317001343]], [[1.8197252750396729, -0.5515286922454834]]]], dtype=torch.float32, requires_grad=True)\n    T.tensor([[[[-0.5692480802536011, 0.9199714064598083]], [[1.1108161211013794, 1.2898740768432617]], [[-1.4781739711761475, 2.567232847213745]], [[-0.4731197953224182, 0.3355507552623749]]], [[[-1.6293259859085083, -0.54974365234375]], [[-0.47983425855636597, -0.4996815323829651]], [[-1.0669803619384766, 1.114939570426941]], [[-0.14067143201828003, 0.8057535886764526]]], [[[-0.09334823489189148, 0.6870502233505249]], [[-0.8383153676986694, 0.0008918217499740422]], [[0.8418940901756287, -0.4000341594219208]], [[1.0394619703292847, 0.3581531047821045]]], [[[-0.24600094556808472, 2.302516460418701]], [[-1.881689190864563, -0.049727022647857666]], [[-1.0449786186218262, -0.9565008282661438]], [[0.03353185951709747, 0.7100865840911865]]]], dtype=torch.float32, requires_grad=True)\n    a3 = T.tensor([[[[False, False]], [[True, True]], [[False, False]], [[True, True]]], [[[True, True]], [[True, True]], [[True, False]], [[True, False]]], [[[True, False]], [[False, True]], [[True, False]], [[False, False]]], [[[False, False]], [[True, False]], [[True, True]], [[True, True]]], [[[True, True]], [[True, False]], [[True, True]], [[False, True]]]], dtype=torch.bool)[1:]\n    T.tensor([1.3946317434310913, 1.1711024045944214, 0.4335119426250458], dtype=torch.float32, requires_grad=True)[1:]\n    T.tensor([-1.7342501878738403, -1.3360486030578613, 0.8870960474014282, 0.7679574489593506], dtype=torch.float32, requires_grad=True)[..., ::2]\n    T.tensor([0.403692364692688, 0.4018286466598511, 0.05132502317428589, 0.06828105449676514], dtype=torch.float32)\n    T.tensor([0.0177221167832613, -0.4468388855457306, 0.4520224630832672], dtype=torch.float32, requires_grad=True)[1:]\n    T.tensor([-0.9759244322776794, 0.7112371921539307, -0.7582264542579651, -0.6435830593109131], dtype=torch.float32)\n    return (a0, a1, a3)\n"
+ },
+ {
+  "finding": "tensor-215/findings/tensor-cpu-437",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[0]['out'][1]",
+       "kind": "nonfinite",
+       "severity": "gross",
+       "detail": "14 of 372 elements differ in NaN or infinity; at (1, 5) uncompiled -1.0, compiled nan",
+       "dtype": "float32"
+      }
+     ]
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[0]['out'][1]",
+       "kind": "nonfinite",
+       "severity": "gross",
+       "detail": "14 of 372 elements differ in NaN or infinity; at (1, 5) uncompiled -1.0, compiled nan",
+       "dtype": "float32"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = True\nCALLS = 1\n\ndef fn(a0, a2):\n    v0 = torch.remainder(a0, a2)\n    return (v0,)\n\ndef inputs(T):\n    a0 = T.special(2, 1, dtype=torch.float32, requires_grad=True)\n    a2 = T.special(1, 62, dtype=torch.float32, requires_grad=True)[..., ::2]\n    return (a0, a2)\n"
+ },
+ {
+  "finding": "tensor-215/findings/tensor-cpu-573",
+  "bug": "strided-flatten-dynamic",
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor-dynamic",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[0]['out'][2]",
+       "kind": "value",
+       "severity": "gross",
+       "detail": "RMSE against float64: compiled 1.18, uncompiled 0; largest compiled error 4.33 of the largest magnitude; at (0, 0, 0, 1) uncompiled 1, compiled -1.15625, float64 1",
+       "dtype": "bfloat16"
+      },
+      {
+       "path": "[1]['probe']['args'][0]",
+       "kind": "value",
+       "severity": "gross",
+       "detail": "RMSE against float64: compiled 0.707, uncompiled 0.000761; largest compiled error 0.5 of the largest magnitude; at (1, 15, 0, 0, 4) uncompiled 0, compiled -1, float64 0",
+       "dtype": "bfloat16"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a0, a10):\n    v0 = a0.flatten(0, 1)\n    v0.masked_fill_(a10, 1)\n    return (v0,)\n\ndef inputs(T):\n    a0 = T.randn(1, 2, 1, 1, 2, dtype=torch.bfloat16)[..., ::2]\n    T.randn(1, 1, dtype=torch.bfloat16).transpose(-1, -2)\n    T.randn(1, 2, 1, 1, 1, dtype=torch.bfloat16).expand(3, 2, 3, 3, 1)\n    T.mask(1, 2, 1, 1, 1).transpose(-1, -2)\n    T.randn(1, 1, 1, 1, dtype=torch.bfloat16)\n    T.mask(1, 1, 1, 1).contiguous(memory_format=torch.channels_last)\n    T.randn(1, 1, 1, 1, dtype=torch.bfloat16).contiguous(memory_format=torch.channels_last)\n    a10 = T.mask(1, 1, 1, 1)\n    T.perm(1)[:2]\n    T.randint(0, 1, 1)\n    T.randn(2, 2, 1, 1, 1, dtype=torch.bfloat16)\n    T.perm(1)[:1]\n    return (a0, a10)\n"
+ },
+ {
+  "finding": "tensor-215/findings/tensor-cpu-934",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[0]['out'][2]",
+       "kind": "nonfinite",
+       "severity": "gross",
+       "detail": "19 of 128 elements differ in NaN or infinity; at (0, 2, 1) uncompiled inf, compiled nan",
+       "dtype": "float64"
+      }
+     ]
+    },
+    {
+     "config": "inductor",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[0]['out'][2]",
+       "kind": "nonfinite",
+       "severity": "gross",
+       "detail": "19 of 128 elements differ in NaN or infinity; at (0, 2, 1) uncompiled inf, compiled nan",
+       "dtype": "float64"
+      }
+     ]
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "mismatch",
+     "severity": "gross",
+     "mismatches": [
+      {
+       "path": "[0]['out'][2]",
+       "kind": "nonfinite",
+       "severity": "gross",
+       "detail": "19 of 128 elements differ in NaN or infinity; at (0, 2, 1) uncompiled inf, compiled nan",
+       "dtype": "float64"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import torch\nimport torch.nn.functional as F\nGRAD = True\nCALLS = 1\n\ndef fn(a1, a3):\n    v0 = a1.unbind(3)[0]\n    v1 = v0 - a3\n    v2 = v1.sum(0, dtype=torch.float64)\n    v4 = F.interpolate(v2, scale_factor=2, mode='linear')\n    return (v4,)\n\ndef inputs(T):\n    a1 = T.special(1, 1, 1, 2, 1, dtype=torch.float32, requires_grad=True)\n    T.special(6, 8, 2, dtype=torch.float32, requires_grad=True)\n    a3 = T.special(1, 16, 1, 1, dtype=torch.float32, requires_grad=True).transpose(-1, -2)\n    T.special(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.special(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.special(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.mask(1, 1, 2).expand(16, 4, 2)\n    T.special(1, 1, dtype=torch.float32, requires_grad=True)\n    T.special(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.special(1, 1, 1, 2, 1, dtype=torch.float32, requires_grad=True)\n    return (a1, a3)\n"
+ },
+ {
+  "finding": "tensor-215/findings/tensor-cpu-131",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor-fallback-random",
+     "kind": "mismatch",
+     "severity": "precision",
+     "mismatches": [
+      {
+       "path": "[1]['grads'][0]",
+       "kind": "value",
+       "severity": "precision",
+       "detail": "no float64 reference; largest difference 0.00137 of the largest magnitude; at (26, 1) uncompiled -1.74414, compiled -1.74805",
+       "dtype": "float32"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import torch\nimport torch.nn.functional as F\nGRAD = True\nCALLS = 1\n\ndef fn(a0, a3, a4):\n    v0 = torch.take_along_dim(a0, a3, 1)\n    v3 = torch.randn_like(v0) + v0\n    v5 = F.layer_norm(v3, (2,), None, a4, eps=1e-06)\n    return (v5,)\n\ndef inputs(T):\n    a0 = T.tensor([[-1.1258398294448853, -1.152360200881958, -0.2505785822868347, -0.4338788092136383, 0.8487103581428528, 0.6920091509819031, -0.31601276993751526, -2.1152193546295166, 0.32227492332458496, -1.2633347511291504, 0.34998318552970886, 0.30813392996788025, 0.11984150856733322, 1.237657904624939, 1.1167771816253662, -0.2472781538963318, -1.3526537418365479, -1.6959311962127686, 0.5666506290435791, 0.7935083508491516, 0.5988394618034363, -1.5550950765609741, -0.3413603901863098, 1.85300612449646, 0.750189483165741, -0.5854975581169128, -0.1733967512845993, 0.18347793817520142, 1.3893661499023438, 1.586334228515625, 0.946298360824585, -0.843676745891571], [-0.6135830879211426, 0.03159274160861969, -0.4926769733428955, 0.2484147548675537, 0.4396958351135254, 0.11241118609905243, 0.6407923698425293, 0.441156268119812, -0.10230965167284012, 0.7924439907073975, -0.28966769576072693, 0.05250748619437218, 0.5228604674339294, 2.3022053241729736, -1.4688938856124878, -1.586688756942749, -0.6730899214744568, 0.8728312253952026, 1.0553574562072754, 0.17784371972084045, -0.23033547401428223, -0.3917543888092041, 0.5432947278022766, -0.3951575458049774, -0.4462171792984009, 0.7440207004547119, 1.5209795236587524, 3.4105026721954346, -1.5311843156814575, -1.2341350317001343, 1.8197252750396729, -0.5515286922454834]], dtype=torch.float32, requires_grad=True).transpose(-1, -2)\n    T.tensor([1, 0], dtype=torch.int64)\n    T.tensor([34, 0], dtype=torch.int64)\n    a3 = T.tensor([[0, 0], [1, 1], [0, 0], [0, 1], [1, 0], [1, 0], [0, 1], [0, 1], [1, 1], [1, 1], [1, 0], [1, 1], [0, 0], [1, 0], [0, 1], [1, 0], [1, 0], [0, 1], [0, 0], [0, 1], [1, 0], [1, 0], [0, 0], [0, 0], [1, 0], [1, 0], [1, 1], [1, 1], [1, 0], [1, 1], [1, 1], [0, 1]], dtype=torch.int64)\n    a4 = T.tensor([-1.56998610496521, 1.2315003871917725], dtype=torch.float32, requires_grad=True)\n    T.tensor([1.3946317434310913, 1.1711024045944214], dtype=torch.float32)\n    T.tensor([0.9736230969429016, 0.8175279498100281], dtype=torch.float32)\n    return (a0, a3, a4)\n"
+ },
+ {
+  "finding": "tensor-215/findings/tensor-cpu-210",
+  "bug": "bf16-round-trip",
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "mismatch",
+     "severity": "precision",
+     "mismatches": [
+      {
+       "path": "[0]['out'][0]",
+       "kind": "value",
+       "severity": "precision",
+       "detail": "RMSE against float64: compiled 0.000181, uncompiled 0; largest compiled error 0.000237 of the largest magnitude; at (0, 2) uncompiled -1.36523, compiled -1.36492, float64 -1.36523",
+       "dtype": "float32"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a5, a9, a10):\n    v1 = a5.scatter(2, a9, a10)\n    v3 = v1.to(torch.float16).to(v1.dtype)\n    v6 = v3.prod(1)\n    return (v6,)\n\ndef inputs(T):\n    T.perm(1)[:1]\n    T.randn(1, 1, 1, dtype=torch.float32)[1:]\n    a5 = T.randn(1, 1, 33, dtype=torch.float32)\n    T.perm(1)[:25]\n    T.randint(0, 1, 1)\n    T.randn(1, 1, 1, dtype=torch.float32).transpose(-1, -2)\n    a9 = T.rand(1, 1, 33).argsort(dim=2).narrow(2, 0, 25)\n    a10 = T.randn(1, 1, 25, dtype=torch.float32)\n    T.mask(1, 1, 1)\n    T.randn(1, 1, 1, dtype=torch.float32)\n    T.randn(1, 1, 1, dtype=torch.float32)[1:]\n    T.randn(1, 1, 1, dtype=torch.float32)[..., ::2]\n    T.mask(1, 1)\n    T.randn(1, 1, 1, dtype=torch.float32)\n    T.randn(1, 1, 1, dtype=torch.float32).transpose(-1, -2)\n    T.mask(1, 1, 2)[..., ::2]\n    T.randint(0, 1, 1)\n    T.randint(0, 1, 1)\n    T.randint(0, 1, 1)\n    return (a5, a9, a10)\n"
+ },
+ {
+  "finding": "tensor-215/findings/tensor-cpu-53",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "mismatch",
+     "severity": "precision",
+     "mismatches": [
+      {
+       "path": "[0]['out'][0]",
+       "kind": "value",
+       "severity": "precision",
+       "detail": "RMSE against float64: compiled 0.00148, uncompiled 0; largest compiled error 0.00128 of the largest magnitude; at (0, 1) uncompiled -1.33337, compiled -1.33594, float64 -1.33337",
+       "dtype": "float64"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a0, a1, a3, a13):\n    v0 = torch.addcmul(a1, a3, a0, value=-1)\n    v1 = torch.float_power(v0, 2)\n    v3 = v1.contiguous()\n    torch.sum(a13, 0, out=v1)\n    return (v3,)\n\ndef inputs(T):\n    a0 = T.tensor([[1.5390625, -0.29296875, -2.171875]], dtype=torch.bfloat16).expand(1, 3)\n    a1 = T.tensor([[0.5703125, -1.0859375, -1.3984375]], dtype=torch.bfloat16)\n    T.tensor([0.404296875], dtype=torch.bfloat16)\n    a3 = T.tensor([[0.83984375, -0.71875, -0.404296875], [-0.59765625, 0.181640625, -0.85546875]], dtype=torch.bfloat16)[1:]\n    T.tensor([[True, True, True]], dtype=torch.bool)\n    T.tensor([[1.1015625]], dtype=torch.bfloat16)\n    T.tensor([[False, True, True]], dtype=torch.bool)\n    T.tensor([[True, True, True]], dtype=torch.bool)\n    T.tensor([-0.349609375], dtype=torch.bfloat16)\n    T.tensor([True, False, False], dtype=torch.bool)\n    T.tensor([-1.2890625], dtype=torch.bfloat16)\n    a13 = T.tensor([[[-0.79296875], [-0.0208740234375], [-0.71875]], [[0.51953125], [-1.3125], [0.1923828125]]], dtype=torch.bfloat16).transpose(-1, -2)\n    T.tensor([0], dtype=torch.int64)[:1]\n    return (a0, a1, a3, a13)\n"
+ },
+ {
+  "finding": "tensor-215/findings/tensor-cpu-579",
+  "bug": "bf16-round-trip",
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "mismatch",
+     "severity": "precision",
+     "mismatches": [
+      {
+       "path": "[0]['out'][1]",
+       "kind": "value",
+       "severity": "precision",
+       "detail": "RMSE against float64: compiled 0.000173, uncompiled 0; largest compiled error 0.000194 of the largest magnitude; at (0, 7) uncompiled 1.11719, compiled 1.11678, float64 1.11719",
+       "dtype": "float32"
+      }
+     ]
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "mismatch",
+     "severity": "precision",
+     "mismatches": [
+      {
+       "path": "[0]['out'][1]",
+       "kind": "value",
+       "severity": "precision",
+       "detail": "RMSE against float64: compiled 0.000173, uncompiled 0; largest compiled error 0.000194 of the largest magnitude; at (0, 7) uncompiled 1.11719, compiled 1.11678, float64 1.11719",
+       "dtype": "float32"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a0):\n    v3 = a0.to(torch.float16).to(a0.dtype)\n    return (v3,)\n\ndef inputs(T):\n    a0 = T.tensor([[-1.1258398294448853, -1.152360200881958], [-0.2505785822868347, -0.4338788092136383], [0.8487103581428528, 0.6920091509819031], [-0.31601276993751526, -2.1152193546295166], [0.32227492332458496, -1.2633347511291504], [0.34998318552970886, 0.30813392996788025], [0.11984150856733322, 1.237657904624939], [1.1167771816253662, -0.2472781538963318]], dtype=torch.float32).transpose(-1, -2)\n    T.tensor([0, 3, 4, 6, 1, 7, 5, 2], dtype=torch.int64)[:7]\n    T.tensor([14, 8, 1, 5, 9, 13, 8], dtype=torch.int64)\n    T.tensor([0.2733677327632904, -0.9180999994277954, -0.04042108729481697, 0.28811681270599365, -0.007537308149039745, -0.9144954681396484, -1.0885837078094482, -0.26659631729125977], dtype=torch.float32)\n    T.tensor([0.18942345678806305, -0.21902281045913696, 2.057591199874878, -0.03542188182473183, 0.06271883100271225, -0.7663062810897827, 1.0992505550384521, 2.7565383911132812], dtype=torch.float32)\n    T.tensor([0.17528332769870758, -0.9315211176872253], dtype=torch.float32)\n    T.tensor([0.19573044776916504, 0.9536850452423096], dtype=torch.float32)\n    T.tensor([0, 5, 3, 2, 7, 1, 4, 6], dtype=torch.int64)[:1]\n    T.tensor([7, 5, 5, 5, 0], dtype=torch.int64)\n    T.tensor([[[1.3549144268035889], [-0.011229456402361393]]], dtype=torch.float32).expand(2, 2, 1)\n    return (a0,)\n"
+ },
+ {
+  "finding": "tensor-215/findings/tensor-cpu-736",
+  "bug": null,
+  "verdict": {
+   "status": "mismatch",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor",
+     "kind": "mismatch",
+     "severity": "precision",
+     "mismatches": [
+      {
+       "path": "[0]['out'][0]",
+       "kind": "value",
+       "severity": "precision",
+       "detail": "RMSE against float64: compiled 0.00012, uncompiled 7.37e-07; largest compiled error 1.54e-07 of the largest magnitude; at (0, 2, 0) uncompiled -0.831719, compiled -0.832031, float64 -0.831719",
+       "dtype": "float32"
+      }
+     ]
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a0, a1, a2, a5, a8, a13, a17, a18):\n    v3 = torch.remainder(a17, a18)\n    return (v3,)\n\ndef inputs(T):\n    a0 = T.special(8, dtype=torch.float32)\n    a1 = T.special(2, 9, 2, dtype=torch.float32)[1:]\n    a2 = a0\n    T.perm(16)[:10]\n    T.mask(2)\n    a5 = T.randint(0, 1, 2)\n    T.randint(0, 1, 1)\n    T.randint(0, 1, 1)\n    a8 = T.perm(3)[:1]\n    T.mask(2)\n    T.special(1, dtype=torch.float32)\n    T.special(1, dtype=torch.float32)\n    T.mask(17)[1:]\n    a13 = T.special(1, 9, 2, dtype=torch.float32).expand(1, 9, 2)\n    T.special(1, 1, 2, dtype=torch.float32)\n    T.special(1, 1, 2, dtype=torch.float32)\n    T.mask(1, 1)\n    a17 = T.special(3, 9, 1, dtype=torch.float32)\n    a18 = T.special(9, 1, dtype=torch.float32)\n    return (a0, a1, a2, a5, a8, a13, a17, a18)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-1041",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "RuntimeError: a view of a leaf Variable that requires grad is being used in an in-place operation. (at codegen.py:codegen(mutation_epilogue):2)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "RuntimeError: a view of a leaf Variable that requires grad is being used in an in-place operation. (at codegen.py:codegen(mutation_epilogue):2)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "RuntimeError: a view of a leaf Variable that requires grad is being used in an in-place operation. (at codegen.py:codegen(mutation_epilogue):2)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = True\nCALLS = 1\n\ndef fn(a6):\n    v1 = a6.detach()\n    v1[...] += 0.001\n\ndef inputs(T):\n    T.perm(1)[:7]\n    T.randint(0, 1, 1)\n    T.randn(2, 1, 1, dtype=torch.float32, requires_grad=True)[..., ::2]\n    a6 = T.randn(2, 1, 1, dtype=torch.float32, requires_grad=True)[..., ::2]\n    T.mask(2, 1, 1).transpose(-1, -2)\n    T.perm(2)[:2]\n    T.mask(2, 1, 1)\n    T.randn(2, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.randn(2, 1, 1, dtype=torch.float32, requires_grad=True).transpose(-1, -2)\n    T.randn(2, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.randn(2, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.randn(2, 1, 1, dtype=torch.float32, requires_grad=True).transpose(-1, -2)\n    T.mask(1, 1)\n    T.randn(1, 1, 2, dtype=torch.float32, requires_grad=True)[..., ::2]\n    T.randint(0, 2, 2)\n    T.randint(0, 1, 2)\n    return (a6,)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-337",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: 4*s52*(s65 - 1) + 4*s52 (<class 'torch.SymInt'>, 138135270566048)is not tracked with proxy for <torch.fx.experimental.proxy_tensor.PythonKeyTracer object at 0x7da2240d6190> (at proxy_tensor.py:510)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a0):\n    v6 = a0.permute(0, 1)\n    v6.transpose_(0, 1)\n\ndef inputs(T):\n    a0 = T.randn(2, 4, dtype=torch.float32)[..., ::2]\n    T.randn(1, 1, 1, dtype=torch.float32)\n    T.randn(1, 1, 1, dtype=torch.float32)[..., ::2]\n    T.mask(1, 1, 1).transpose(-1, -2)\n    T.randn(1, 1, 1, dtype=torch.float32).transpose(-1, -2)\n    T.randn(2, 1, dtype=torch.float32)[..., ::2]\n    T.randn(1, dtype=torch.float32)\n    T.randn(1, 2, dtype=torch.float32)\n    T.mask(1, 2)\n    return (a0,)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-412",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = True\nCALLS = 1\n\ndef fn(a0, a2):\n    v0 = torch.cumsum(a0, -3, dtype=torch.float64)\n    v1 = torch.bmm(v0, a2)\n\ndef inputs(T):\n    a0 = T.randn(9, 0, 1, dtype=torch.float32, requires_grad=True).transpose(-1, -2)\n    T.randn(0, 1, dtype=torch.float32, requires_grad=True)\n    a2 = T.randn(10, 0, 1, dtype=torch.float32, requires_grad=True)[1:]\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.mask(1, 1)\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True)[1:]\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True).transpose(-1, -2)\n    T.mask(1, 1, 1)\n    T.randn(1, dtype=torch.float32, requires_grad=True)[1:]\n    T.randn(1, dtype=torch.float32, requires_grad=True)[..., ::2]\n    T.perm(1)[:6]\n    T.randint(0, 1, 1)\n    T.randint(0, 1, 1, 1, 1)\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True).transpose(-1, -2)\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True)\n    T.mask(1, 1).expand(12, 12)\n    T.randn(1, 1, 1, dtype=torch.float32, requires_grad=True)[1:]\n    return (a0, a2)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-553",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: While executing unfold, functionalization encountered a tensor being mutated that has internal overlap. When using torch.compile (or running functionalization directly), this is banned as the behavior is not well defined. Consider cloning the tensor before mutating it, or removing the mutation fr... (at functional_tensor.py:647)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: While executing unfold, functionalization encountered a tensor being mutated that has internal overlap. When using torch.compile (or running functionalization directly), this is banned as the behavior is not well defined. Consider cloning the tensor before mutating it, or removing the mutation fr... (at functional_tensor.py:647)"
+    }
+   ]
+  },
+  "reduced": "import torch\nGRAD = False\nCALLS = 1\n\ndef fn(a2, a5):\n    v1 = a2.unfold(0, 2, 1)\n    v2 = v1.clone()\n    v1[a5] = -2\n    return (v2,)\n\ndef inputs(T):\n    T.randn(1, 1, 1, dtype=torch.float32)\n    a2 = T.randn(4, 1, 1, dtype=torch.float32)[1:]\n    T.mask(1, 1, 1)\n    a5 = T.perm(1)[:7]\n    T.mask(1, 1, 1, 2)\n    return (a2, a5)\n"
+ },
+ {
+  "finding": "tensor-215/errors/tensor-cpu-746",
+  "bug": null,
+  "verdict": {
+   "status": "error",
+   "device": "cpu",
+   "findings": [
+    {
+     "config": "aot_eager",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: Expected !size_bytes_is_heap_allocated_ to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.) (at _ops.py:916)"
+    },
+    {
+     "config": "inductor",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: Expected !size_bytes_is_heap_allocated_ to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.) (at _ops.py:916)"
+    },
+    {
+     "config": "inductor-dynamic",
+     "kind": "error",
+     "error": "BackendCompilerFailed: RuntimeError: Expected !size_bytes_is_heap_allocated_ to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.) (at _ops.py:916)"
+    }
+   ]
+  },
+  "reduced": "import torch\nimport torch.nn.functional as F\nGRAD = False\nCALLS = 3\nVARIANTS = ['inputs_resized']\n\ndef fn(a0, a1, a3, a13, a16):\n    v0 = a1.detach()\n    v2 = v0[v0 > 0]\n    torch.sigmoid_(v0)\n    v4 = F.nll_loss(a1.log_softmax(-1), a16, reduction='none')\n    return (v4,)\n\ndef inputs(T):\n    a0 = T.randn(1, 1, 2, 1, dtype=torch.float32)\n    a1 = T.randn(16, 1, dtype=torch.float32)\n    T.randn(1, 2, 1, dtype=torch.float32)\n    a3 = T.randn(1, 2, 1, dtype=torch.float32)\n    T.perm(1)[:9]\n    T.randint(0, 1, 1)\n    T.randint(0, 1, 1, 1)\n    T.randn(1, 1, dtype=torch.float32)[1:]\n    T.mask(1, 2)[..., ::2]\n    T.randn(1, 1, dtype=torch.float32)\n    T.randn(1, 2, dtype=torch.float32)[..., ::2]\n    T.randn(1, dtype=torch.float32).expand(16)\n    T.mask(1, 1).expand(1, 16)\n    a13 = T.randn(1, 1, dtype=torch.float32)\n    T.randn(1, dtype=torch.float32)\n    T.randn(1, dtype=torch.float32)\n    a16 = T.randint(0, 1, 16)\n    T.randn(1, 1, dtype=torch.float32)\n    return (a0, a1, a3, a13, a16)\n\ndef inputs_resized(T):\n    a0 = T.randn(6, 7, 2, 8, dtype=torch.float32)\n    a1 = T.randn(32, 1, dtype=torch.float32)\n    T.randn(4, 2, 31, dtype=torch.float32)\n    a3 = T.randn(7, 2, 8, dtype=torch.float32)\n    T.perm(16)[:9]\n    T.randint(0, 16, 9)\n    T.randint(0, 16, 9, 1)\n    T.randn(17, 1, dtype=torch.float32)[1:]\n    T.mask(16, 2)[..., ::2]\n    T.randn(1, 1, dtype=torch.float32)\n    T.randn(1, 2, dtype=torch.float32)[..., ::2]\n    T.randn(1, dtype=torch.float32).expand(16)\n    T.mask(1, 16).expand(1, 16)\n    a13 = T.randn(32, 8, dtype=torch.float32)\n    T.randn(8, dtype=torch.float32)\n    T.randn(8, dtype=torch.float32)\n    a16 = T.randint(0, 1, 32)\n    T.randn(16, 1, dtype=torch.float32)\n    return (a0, a1, a3, a13, a16)\n"
+ }
+]

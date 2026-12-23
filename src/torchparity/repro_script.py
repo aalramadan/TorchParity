@@ -1,9 +1,13 @@
 import ast
+import inspect
 
-from torchparity.compare import TOLERANCE
 from torchparity.compile_configs import CONFIGS, Config
+from torchparity.finding_causes import path_tokens
 from torchparity.reduce import _python_literal
-from torchparity.tensor_inputs import SPECIAL_VALUES
+from torchparity.tensor_inputs import SPECIAL_VALUES, float_profile
+
+SETTINGS = ("GRAD", "CALLS", "PROBE", "VARIANTS")
+KEPT_FUNCTIONS = ("fn", "scenario", "inputs", "make_data", "build")
 
 SPECIAL_HELPER = """
 def special(shape, dtype, p=0.4):
@@ -13,141 +17,54 @@ def special(shape, dtype, p=0.4):
     return torch.where(chosen, picks, torch.randn(shape).double()).to(dtype)
 """
 
+PROFILE_HELPER = """
+SPECIAL_VALUES = {values}
+
+
+{float_profile}
+
+def special(shape, dtype, p=0.4, profile="special"):
+    if dtype.is_floating_point:
+        picks = float_profile(profile, shape, dtype)
+        chosen = torch.rand(shape) < p
+        base = torch.randn(shape).double()
+    else:
+        info = torch.iinfo(dtype)
+        limits = (info.min, info.min + 1, info.max - 1, info.max, 0, 1, max(info.min, -1))
+        picks = torch.tensor(limits, dtype=torch.int64)[torch.randint(0, len(limits), shape)]
+        chosen = torch.rand(shape) < p
+        base = torch.randint(max(info.min, -4), 5, shape)
+    return torch.where(chosen, picks, base).to(dtype)
+"""
+
 SNAP_HELPER = """
-def snap(value):
+def snap(value, seen=()):
     if isinstance(value, torch.Tensor):
-        return value.detach().clone().requires_grad_(value.requires_grad)
-    if isinstance(value, tuple) and hasattr(value, "_fields"):
-        return type(value)(*(snap(v) for v in value))
-    if isinstance(value, (list, tuple)):
-        return type(value)(snap(v) for v in value)
+        return value.detach().clone()
+    if id(value) in seen:
+        return "<cycle>"
     if isinstance(value, dict):
-        return {k: snap(v) for k, v in value.items()}
-    return copy.deepcopy(value)
+        return {k: snap(v, (*seen, id(value))) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        items = [snap(v, (*seen, id(value))) for v in value]
+        return type(value)(*items) if hasattr(value, "_fields") else type(value)(items)
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
 """
 
-FACTORY_HELPER = '''
-class T:
-    """The tensor factory of torchparity, drawing from the global generator in the same order."""
-
-    device = DEVICE
-    snap = staticmethod(snap)
-
-    @staticmethod
-    def place(tensor, requires_grad=False):
-        tensor = tensor.to(DEVICE)
-        return tensor.requires_grad_() if requires_grad else tensor
-
-    @staticmethod
-    def randn(*shape, dtype=torch.float32, requires_grad=False):
-        base = torch.randn(shape, dtype=torch.complex64) if dtype.is_complex else torch.randn(shape)
-        return T.place(base.to(dtype), requires_grad)
-
-    @staticmethod
-    def rand(*shape, dtype=torch.float32, requires_grad=False):
-        return T.place(torch.rand(shape).to(dtype), requires_grad)
-
-    @staticmethod
-    def randint(low, high, *shape, dtype=torch.int64):
-        return T.place(torch.randint(low, high, shape).to(dtype))
-
-    @staticmethod
-    def perm(n, dtype=torch.int64):
-        return T.place(torch.randperm(n).to(dtype))
-
-    @staticmethod
-    def mask(*shape, p=0.5):
-        return T.place(torch.rand(shape) < p)
-
-    @staticmethod
-    def special(*shape, dtype=torch.float32, p=0.4, requires_grad=False):
-        return T.place(special(shape, dtype, p), requires_grad)
-
-    @staticmethod
-    def tensor(data, dtype=torch.float32, requires_grad=False):
-        return T.place(torch.tensor(data, dtype=dtype), requires_grad)
-
-    @staticmethod
-    def like(tensor):
-        base = torch.randn(tuple(tensor.shape), dtype=torch.float64).to(torch.bfloat16).to(torch.float16)
-        return base.to(device=tensor.device, dtype=tensor.dtype)
-'''
-
-RUN_HELPER = """
-def tensors(value):
-    if isinstance(value, torch.Tensor):
-        return [value]
-    if isinstance(value, (list, tuple)):
-        return [t for item in value for t in tensors(item)]
-    if isinstance(value, dict):
-        return [t for item in value.values() for t in tensors(item)]
-    return []
-
-
-def backward(out, args):
-    roots = [t for t in tensors(out) if t.requires_grad and (t.is_floating_point() or t.is_complex())]
-    if not roots:
-        return "no differentiable output"
-    like = [
-        torch.randn(tuple(t.shape), dtype=torch.float64).to(torch.bfloat16).to(torch.float16).to(t.device, t.dtype)
-        for t in roots
-    ]
-    torch.autograd.backward(roots, like)
-    return [snap(a.grad) if isinstance(a, torch.Tensor) else None for a in args]
-
-
-def probe(out, args):
-    raised = []
-    with torch.no_grad():
-        for t in tensors(out):
-            if t.is_floating_point() or t.is_complex():
-                try:
-                    t.add_(1)
-                    raised.append(None)
-                except RuntimeError as exc:
-                    raised.append(type(exc).__name__)
-    return {"raised": raised, "args": snap(list(args))}
-
-
-def show(name, e, c):
-    if isinstance(e, torch.Tensor) and isinstance(c, torch.Tensor):
-        tol = TOLERANCE.get(e.dtype, 1e-4)
-        if e.dtype != c.dtype or e.shape != c.shape:
-            print(f"{name}: uncompiled {e.dtype} {tuple(e.shape)}, compiled {c.dtype} {tuple(c.shape)}")
-        elif e.requires_grad != c.requires_grad:
-            print(f"{name}: uncompiled requires_grad={e.requires_grad}, compiled requires_grad={c.requires_grad}")
-        elif not torch.equal(e, c) and not (
-            (e.is_floating_point() or e.is_complex()) and torch.allclose(c, e, atol=tol, rtol=tol, equal_nan=True)
-        ):
-            print(f"{name}: uncompiled {e.flatten()[:8].tolist()}, compiled {c.flatten()[:8].tolist()}")
-    elif type(e) is not type(c):
-        # Zero gradients where eager has None pass, as in torchparity (PyTorch issue #131794).
-        if not (e is None and "['grads']" in name and isinstance(c, torch.Tensor) and not c.count_nonzero()):
-            print(f"{name}: uncompiled {type(e).__name__} {e!r}, compiled {type(c).__name__} {c!r}")
-    elif isinstance(e, (list, tuple)):
-        if len(e) != len(c):
-            print(f"{name}: uncompiled has {len(e)} items, compiled {len(c)}")
-        for i, (a, b) in enumerate(zip(e, c)):
-            show(f"{name}[{i}]", a, b)
-    elif isinstance(e, dict):
-        if list(e) != list(c):
-            print(f"{name}: uncompiled keys {list(e)}, compiled keys {list(c)}")
-        for key in e:
-            if key in c:
-                show(f"{name}[{key!r}]", e[key], c[key])
-    elif isinstance(e, float):
-        if not (math.isclose(e, c, rel_tol=1e-5, abs_tol=1e-7) or (math.isnan(e) and math.isnan(c))):
-            print(f"{name}: uncompiled {e!r}, compiled {c!r}")
-    elif e != c:
-        print(f"{name}: uncompiled {e!r}, compiled {c!r}")
-"""
+LIKE = "torch.randn(tuple({t}.shape), dtype=torch.float64).to(torch.bfloat16).to(torch.float16).to({t})"
 
 
 class _FactoryCallRewriter(ast.NodeTransformer):
-    """Rewrites the calls of the tensor factory T into plain torch calls on DEVICE."""
+    """Rewrites the calls of the tensor factory T into plain torch calls on the device of the finding."""
 
-    def __init__(self):
+    def __init__(self, device: str):
+        self.device = device
         self.uses_special = False
+        self.uses_profiles = False
+        self.uses_snap = False
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         self.generic_visit(node)
@@ -157,58 +74,62 @@ class _FactoryCallRewriter(ast.NodeTransformer):
         kwargs = {k.arg: ast.unparse(k.value) for k in node.keywords}
         args = [ast.unparse(a) for a in node.args]
         dtype = kwargs.get("dtype", "torch.float32")
-        grad = kwargs.get("requires_grad") == "True"
         name = func.attr
+        if name == "snap":
+            self.uses_snap = True
+            return ast.Call(ast.Name("snap", ast.Load()), node.args, [])
+        if name == "like":
+            return ast.parse(LIKE.format(t=args[0]), mode="eval").body
         if name in ("randn", "rand"):
-            shape = f"({', '.join(args)}{',' if len(args) == 1 else ''})"
+            shape = _shape(args)
             if name == "randn" and "complex" in dtype:
                 expr = f"torch.randn({shape}, dtype=torch.complex64).to({dtype})"
             else:
-                expr = f"torch.{name}({shape}).to({dtype})"
+                expr = f"torch.{name}({shape})" + ("" if dtype == "torch.float32" else f".to({dtype})")
         elif name == "randint":
             low, high, *dims = args
             dtype = kwargs.get("dtype", "torch.int64")
-            expr = f"torch.randint({low}, {high}, ({', '.join(dims)}{',' if len(dims) == 1 else ''})).to({dtype})"
+            expr = f"torch.randint({low}, {high}, {_shape(dims)})" + ("" if dtype == "torch.int64" else f".to({dtype})")
         elif name == "perm":
-            expr = f"torch.randperm({args[0]}).to({kwargs.get('dtype', 'torch.int64')})"
+            dtype = kwargs.get("dtype", "torch.int64")
+            expr = f"torch.randperm({args[0]})" + ("" if dtype == "torch.int64" else f".to({dtype})")
         elif name == "mask":
-            expr = f"(torch.rand(({', '.join(args)}{',' if len(args) == 1 else ''})) < {kwargs.get('p', '0.5')})"
+            expr = f"(torch.rand({_shape(args)}) < {kwargs.get('p', '0.5')})"
         elif name == "special":
             self.uses_special = True
-            shape = f"({', '.join(args)}{',' if len(args) == 1 else ''})"
-            expr = f"special({shape}, {dtype}, {kwargs.get('p', '0.4')})"
+            profile = kwargs.get("profile", "'special'")
+            expr = f"special({_shape(args)}, {dtype}, {kwargs.get('p', '0.4')}"
+            if profile != "'special'" or "int" in dtype:
+                self.uses_profiles = True
+                expr += f", {profile}"
+            expr += ")"
         elif name == "tensor":
-            expr = f"torch.tensor({args[0]}, dtype={dtype})"
+            expr = f"torch.tensor({args[0]}" + ("" if dtype == "torch.float32" else f", dtype={dtype}") + ")"
         else:
             return node
-        expr += ".to(DEVICE)"
-        if grad:
+        if self.device != "cpu":
+            expr += f".to({self.device!r})"
+        if kwargs.get("requires_grad") == "True":
             expr += ".requires_grad_()"
         return ast.parse(expr, mode="eval").body
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        self.generic_visit(node)
+        if isinstance(node.value, ast.Name) and node.value.id == "T" and node.attr == "device":
+            return ast.Constant(self.device)
+        return node
+
+
+def _shape(dims: list[str]) -> str:
+    return f"({', '.join(dims)}{',' if len(dims) == 1 else ''})"
 
 
 def compile_call(config: Config, target: str = "fn") -> str:
     """Return the text of the torch.compile call of a target for a configuration."""
-    parts = []
-    if config.backend != "inductor":
-        parts.append(f"backend={config.backend!r}")
-    if config.mode:
-        parts.append(f"mode={config.mode!r}")
-    if config.dynamic is not None:
-        parts.append(f"dynamic={config.dynamic}")
-    if config.options:
-        parts.append(f"options={dict(config.options)!r}")
-    return f"torch.compile({target}" + "".join(f", {p}" for p in parts) + ")"
-
-
-def render_repro(source: str, config_name: str, device: str) -> str:
-    """Return a standalone script that runs a program eagerly and compiled and prints both results."""
-    config = CONFIGS[config_name]
-    tree = ast.parse(source)
-    names = {s.name for s in tree.body if isinstance(s, ast.FunctionDef)}
-    if "scenario" in names:
-        return _render_scenario(source, tree, config, device)
-    return _render_default(tree, config, device)
+    arguments = {k: v for k, v in config.compile_arguments().items() if v != "inductor"}
+    # A backend given as a function appears by its name, which the script imports.
+    texts = {k: v.__name__ if callable(v) else repr(v) for k, v in arguments.items()}
+    return f"torch.compile({target}" + "".join(f", {k}={v}" for k, v in texts.items()) + ")"
 
 
 def _module_constant(tree: ast.Module, name: str, default):
@@ -218,110 +139,217 @@ def _module_constant(tree: ast.Module, name: str, default):
     return default
 
 
-def _compiled_callable(tree: ast.Module, scope: str = "{}") -> str:
-    """Return the expression of the callable that torchparity compiles: build(), fn, or Model()."""
-    names = {s.name for s in tree.body if isinstance(s, (ast.FunctionDef, ast.ClassDef))}
-    names |= {t.id for s in tree.body if isinstance(s, ast.Assign) for t in s.targets if isinstance(t, ast.Name)}
-    for name, call in (("build", "()"), ("fn", ""), ("Model", "()")):
+def _has_module_state(tree: ast.Module) -> bool:
+    """Return whether a run of the program could change state that outlives it: globals or class attributes."""
+    if any(isinstance(node, (ast.Global, ast.Nonlocal)) for node in ast.walk(tree)):
+        return True
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and not all(isinstance(t, ast.Name) and t.id in SETTINGS for t in stmt.targets):
+            if not isinstance(stmt.value, ast.Constant):
+                return True
+        if isinstance(stmt, ast.ClassDef) and any(isinstance(s, (ast.Assign, ast.AnnAssign)) for s in stmt.body):
+            return True
+    return False
+
+
+def _compiled_name(names: set[str]) -> str:
+    for name, call in (("build", "build()"), ("fn", "fn"), ("Model", "Model()")):
         if name in names:
-            return scope.format(name) + call
-    return scope.format("fn")
+            return call
+    return "fn"
 
 
-def _runs(config: Config) -> str:
-    runs = "uncompiled = run(False)\ncompiled = run(True)"
-    if config.inference:
-        return "with torch.no_grad():\n    " + runs.replace("\n", "\n    ")
-    return runs
+def _access(tokens: list) -> str:
+    text = ""
+    for token in tokens:
+        if isinstance(token, str) and token.startswith("."):
+            text += token
+        else:
+            text += f"[{token!r}]"
+    return text
 
 
-def _tolerance() -> str:
-    return "{" + ", ".join(f"{dtype}: {tol!r}" for dtype, tol in TOLERANCE.items()) + "}"
+def render_repro(
+    source: str, config_name: str, device: str, path: str = "", kind: str = "", random: bool = False
+) -> str:
+    """Return a short standalone script that runs a program without compilation and compiled and prints both.
 
-
-def _render_default(tree: ast.Module, config: Config, device: str) -> str:
-    grad = _module_constant(tree, "GRAD", None)
-    calls = _module_constant(tree, "CALLS", 1)
-    probe = _module_constant(tree, "PROBE", True)
-    variants = _module_constant(tree, "VARIANTS", [])
-    factory = _FactoryCallRewriter()
+    The script prints the value at the differing path of each run. Its inputs come from torch calls in the
+    order of the tensor factory of torchparity, therefore both runs see the values that torchparity checked.
+    A random program runs under Inductor with the random numbers of the uncompiled run.
+    """
+    config = CONFIGS[config_name]
+    if random and config.backend == "inductor":
+        config = config.with_fallback_random()
+    tree = ast.parse(source)
+    rewriter = _FactoryCallRewriter(device)
     body = []
     for stmt in tree.body:
-        if isinstance(stmt, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id in ("GRAD", "CALLS", "PROBE", "VARIANTS") for t in stmt.targets
-        ):
+        if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) and t.id in SETTINGS for t in stmt.targets):
             continue
-        if isinstance(stmt, ast.FunctionDef) and (stmt.name == "inputs" or stmt.name in variants):
-            stmt = factory.visit(stmt)
-            stmt.name = "make_" + stmt.name
-            stmt.args = ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[])
-        body.append(stmt)
-    module = ast.unparse(ast.Module(body, []))
-    special = SPECIAL_HELPER.format(values=_python_literal(list(SPECIAL_VALUES))) if factory.uses_special else ""
-    lines = [
-        "def run(compiled):",
-        "    random.seed(0)",
+        if isinstance(stmt, ast.FunctionDef) and stmt.args.args and stmt.args.args[-1].arg == "T":
+            stmt.args.args = stmt.args.args[:-1]
+        body.append(rewriter.visit(stmt))
+    names = {s.name for s in tree.body if isinstance(s, (ast.FunctionDef, ast.ClassDef))}
+    scenario = "scenario" in names
+    tokens = path_tokens(path)
+    if scenario:
+        lines, shown = _scenario_run(tokens)
+    else:
+        lines, shown = _default_run(tree, config, tokens)
+    in_globals = path.startswith("globals") and bool(tokens)
+    if in_globals:
+        # The calls run to their end; then the globals of the program hold the value.
+        calls = _scenario_run([])[0] if scenario else _default_run(tree, config, [])[0]
+        lines = [line.replace("return ", "result = ", 1) if line.startswith("    return ") else line for line in calls]
+        lines.append(f'    return program["{"scenario" if scenario else "inputs"}"].__globals__')
+        shown = _access(tokens)
+    fresh = in_globals or _has_module_state(tree)
+    target = _compiled_name(names)
+    head = ["def run(compiled):"]
+    if fresh:
+        # Each run gets the program in a fresh module, as torchparity loads it, since a run may change its state.
+        head.append('    program = runpy.run_path(__file__, run_name="program")')
+        lines = [line.replace("scenario(f)", 'program["scenario"](f)') for line in lines]
+        lines = [line.replace("inputs()", 'program["inputs"]()') for line in lines]
+        target = f'program["{target.removesuffix("()")}"]' + ("()" if target.endswith("()") else "")
+    head += [
         "    torch.manual_seed(0)",
-        f"    f = {_compiled_callable(tree)}",
-        "    if compiled:",
-        f"        f = {compile_call(config, 'f')}",
+        f"    f = {compile_call(config, target)} if compiled else {target}",
+    ]
+    imports = _imports(tree, rewriter, fresh)
+    if config.compiled_autograd:
+        imports += "\nfrom torch._dynamo import compiled_autograd"
+    if callable(config.backend):
+        imports += f"\n\nfrom torchparity.{config.backend.__name__} import {config.backend.__name__}"
+    helpers = []
+    if rewriter.uses_special:
+        values = _python_literal(list(SPECIAL_VALUES))
+        text = PROFILE_HELPER if rewriter.uses_profiles else SPECIAL_HELPER
+        helpers.append(text.format(values=values, float_profile=inspect.getsource(float_profile)))
+    helpers += [SNAP_HELPER] if rewriter.uses_snap or "snap(" in "\n".join(lines) else []
+    run = "\n".join(head + lines)
+    main = _main(shown, kind, config)
+    if fresh:
+        main = 'if __name__ == "__main__":\n' + "\n".join("    " + line if line else "" for line in main.split("\n"))
+    parts = [imports, ast.unparse(ast.Module(body, [])), *helpers, run, main]
+    return "\n\n\n".join(part.strip() for part in parts if part.strip()) + "\n"
+
+
+def _imports(tree: ast.Module, rewriter: _FactoryCallRewriter, fresh: bool) -> str:
+    present = {a.name for s in tree.body if isinstance(s, ast.Import) for a in s.names}
+    needed = {"torch"} - present
+    if rewriter.uses_snap:
+        needed.add("copy")
+    if fresh:
+        needed.add("runpy")
+    return "\n".join(f"import {name}" for name in sorted(needed, key=lambda n: (n == "torch", n)))
+
+
+def _default_run(tree: ast.Module, config: Config, tokens: list) -> tuple[list[str], str]:
+    """Return the body of run for a program with fn and inputs, and the access of the differing value."""
+    calls = int(_module_constant(tree, "CALLS", 1))
+    variants = list(_module_constant(tree, "VARIANTS", []))
+    makers = ["inputs", *variants]
+    observation = tokens[0] if tokens and isinstance(tokens[0], int) else 0
+    section = tokens[1] if len(tokens) > 1 and isinstance(tokens[1], str) else "out"
+    rest = tokens[2:]
+    lines = []
+    # These observations follow the last call of the scenario.
+    ending = section in ("grads", "module", "probe")
+    with_grads = section == "grads" or (section == "module" and rest[:1] == ["grads"])
+    if len(makers) * calls == 1 or ending:
+        last = makers[-1] if ending else makers[min(observation // max(calls, 1), len(makers) - 1)]
+        earlier = makers[: makers.index(last)]
+        for maker in earlier:
+            lines += [f"    args = {maker}()", *(["    f(*args)"] * calls)]
+        lines.append(f"    args = {last}()")
+        if with_grads:
+            lines += [
+                "    for a in args:",
+                "        if isinstance(a, torch.Tensor) and a.requires_grad and not a.is_leaf:",
+                "            a.retain_grad()",
+            ]
+        lines += ["    out = f(*args)"] * (calls if ending else observation % calls + 1)
+        if with_grads:
+            lines += [
+                "    leaves = torch.utils._pytree.tree_leaves(out)",
+                "    roots = [t for t in leaves if isinstance(t, torch.Tensor) and t.requires_grad]",
+                f"    torch.autograd.backward(roots, [{LIKE.format(t='t')} for t in roots])",
+            ]
+        if section == "grads":
+            lines.append("    return [a.grad if isinstance(a, torch.Tensor) else None for a in args]")
+        elif section == "module":
+            lines += [
+                '    model = getattr(f, "_orig_mod", f)',
+                "    grads = {name: p.grad for name, p in model.named_parameters()}",
+                '    return {"grads": grads, "buffers": dict(model.named_buffers())}',
+            ]
+        elif section == "probe":
+            lines += [
+                "    leaves = torch.utils._pytree.tree_leaves((out, args))",
+                "    tensors = [t for t in leaves if isinstance(t, torch.Tensor)]",
+                "    storages = [t.untyped_storage().data_ptr() or -i for i, t in enumerate(tensors)]",
+                "    # For each output and input, the position of the first earlier tensor in the same storage.",
+                "    sharing = [storages.index(s) if storages.index(s) < i else None for i, s in enumerate(storages)]",
+                "    raised = []",
+                "    with torch.no_grad():",
+                "        for t in torch.utils._pytree.tree_leaves(out):",
+                "            if isinstance(t, torch.Tensor) and (t.is_floating_point() or t.is_complex()):",
+                "                try:",
+                "                    t.add_(1)",
+                "                    raised.append(None)",
+                "                except RuntimeError as exc:",
+                "                    raised.append(type(exc).__name__)",
+                '    return {"storage": sharing, "raised": raised, "args": list(args)}',
+            ]
+        else:
+            lines.append("    return out" if section == "out" else "    return args")
+        return lines, _access(rest)
+    lines += [
         "    observed = []",
-        f"    for make in [make_inputs{''.join(', make_' + v for v in variants)}]:",
+        f"    for make in ({', '.join(makers)}{',' if len(makers) == 1 else ''}):",
         "        args = make()",
-        "        args = args if isinstance(args, tuple) else (args,)",
-        "        for a in args:",
-        "            if isinstance(a, torch.Tensor) and a.requires_grad and not a.is_leaf:",
-        "                a.retain_grad()",
         f"        for _ in range({calls}):",
         "            out = f(*args)",
-        '            observed.append({"out": snap(out), "args": snap(list(args))})',
+        "            observed.append({'out': snap(out), 'args': snap(list(args))})",
+        f"    return observed[{observation}]",
     ]
-    if config.inference:
-        pass
-    elif grad is None:
-        lines += [
-            "    if any(isinstance(a, torch.Tensor) and a.requires_grad for a in args):",
-            '        observed.append({"grads": backward(out, args)})',
+    return lines, _access([section, *rest]) if section in ("out", "args") else ""
+
+
+def _scenario_run(tokens: list) -> tuple[list[str], str]:
+    observation = tokens[0] if tokens and isinstance(tokens[0], int) else None
+    if observation is None:
+        return ["    return scenario(f)"], ""
+    return [f"    return scenario(f)[{observation}]"], _access(tokens[1:])
+
+
+def _main(shown: str, kind: str, config: Config) -> str:
+    label = f"result{shown}" if shown else "result"
+    if kind == "accepts-invalid":
+        statements = [
+            "try:",
+            "    run(False)",
+            "except Exception as exc:",
+            '    print("uncompiled run raised", type(exc).__name__, exc)',
+            'print("compiled run returned", run(True))',
         ]
-    elif grad:
-        lines.append('    observed.append({"grads": backward(out, args)})')
-    if probe:
-        lines.append('    observed.append({"probe": probe(out, args)})')
-    lines.append("    return observed")
-    return _join_sections(
-        "import copy\nimport math\nimport random\n\nimport torch\nimport torch.nn.functional as F",
-        f'DEVICE = "{device}"\nTOLERANCE = {_tolerance()}',
-        module,
-        special,
-        SNAP_HELPER,
-        RUN_HELPER,
-        "\n".join(lines),
-        _runs(config) + "\nshow('result', uncompiled, compiled)",
-    )
-
-
-def _render_scenario(source: str, tree: ast.Module, config: Config, device: str) -> str:
-    lines = [
-        "def run(compiled):",
-        '    namespace = {"__name__": "program"}',
-        '    exec(compile(SOURCE, "program.py", "exec"), namespace)',
-        "    random.seed(0)",
-        "    torch.manual_seed(0)",
-        f"    f = {_compiled_callable(tree, 'namespace[{!r}]')}",
-        "    if compiled:",
-        f"        f = {compile_call(config, 'f')}",
-        '    return namespace["scenario"](f, T)',
-    ]
-    return _join_sections(
-        "import copy\nimport random\n\nimport torch",
-        f'DEVICE = "{device}"\nSOURCE = {source!r}',
-        SPECIAL_HELPER.format(values=_python_literal(list(SPECIAL_VALUES))),
-        SNAP_HELPER,
-        FACTORY_HELPER,
-        "\n".join(lines),
-        _runs(config) + "\nprint('uncompiled:', uncompiled)\nprint('compiled:  ', compiled)",
-    )
-
-
-def _join_sections(*parts: str) -> str:
-    return "\n\n\n".join(part.strip() for part in parts if part) + "\n"
+    else:
+        # The uncompiled result prints first; a compile error or a crash then ends the script at the compiled run.
+        statements = [
+            "uncompiled = run(False)",
+            f'print("uncompiled {label}:", uncompiled{shown})',
+            "compiled = run(True)",
+            f'print("compiled {label}:  ", compiled{shown})',
+        ]
+    if kind in ("value", "nonfinite") and shown:
+        statements.append(
+            f'print("largest difference:", (uncompiled{shown}.double() - compiled{shown}.double()).abs().max().item())'
+        )
+    if config.compiled_autograd:
+        position = statements.index("compiled = run(True)")
+        statements[position] = "with compiled_autograd._enable(torch.compile):\n    compiled = run(True)"
+    if config.inference:
+        statements = ["with torch.no_grad():", *("    " + line for line in statements)]
+    return "\n".join(statements)

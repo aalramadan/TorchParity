@@ -1,8 +1,17 @@
+import runpy
 import subprocess
 import sys
 
+import pytest
 import torch
-from test_check_program import NON_LEAF_GRAD, grad_scaled_backend
+from test_check_program import (
+    BUFFER,
+    GLOBAL_LIST,
+    NON_LEAF_GRAD,
+    OUTPUT_VIEWS,
+    PARAMETER_GRAD,
+    grad_scaled_backend,
+)
 from test_reduce import use_backend
 from test_triage import detaches
 from torch._dynamo import register_backend
@@ -75,15 +84,6 @@ def inputs(T):
     return (T.randn(3, requires_grad=True),)
 """
 
-NEAR = """import torch
-
-def fn(a0, a1):
-    return (a0 * 1e-3 + a1.detach().sum(),)
-
-def inputs(T):
-    return (T.randn(3, requires_grad=True), T.randn(2, requires_grad=True))
-"""
-
 VARIANT = """import torch
 
 VARIANTS = ["inputs_resized"]
@@ -97,15 +97,6 @@ def inputs(T):
 def inputs_resized(T):
     return (T.randn(5),)
 """
-
-
-@register_backend
-def nudges(gm, example_inputs):
-    def run(*args):
-        zero = sum(0 * a.sum() for a in args if isinstance(a, torch.Tensor) and a.requires_grad)
-        return tuple(o * (1 + 2.5e-7) + zero if isinstance(o, torch.Tensor) else o for o in gm(*args))
-
-    return run
 
 
 @register_backend
@@ -127,32 +118,73 @@ def records_grad_mode(gm, example_inputs):
     return gm
 
 
+CYCLE = """import torch
+
+def fn(x, nums):
+    nums.append(nums)
+    if torch.compiler.is_compiling():
+        nums.append(1)
+    return x + 1
+
+def scenario(f, T):
+    nums = [1]
+    f(T.randn(1), nums)
+    return [T.snap(nums)]
+"""
+
+
+GLOBAL_LIST_SCENARIO = GLOBAL_LIST.split("def inputs")[0] + "def scenario(f, T):\n    f(T.randn(3))\n    return [1]\n"
+
+
 def run_script(text, tmp_path):
     path = tmp_path / "repro.py"
     path.write_text(text)
     return subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300)
 
 
+def run_in_process(text, tmp_path, capsys) -> tuple[dict, str]:
+    path = tmp_path / "repro.py"
+    path.write_text(text)
+    capsys.readouterr()
+    namespace = runpy.run_path(str(path), run_name="__main__")
+    return namespace, capsys.readouterr().out
+
+
 def printed_runs(stdout: str) -> tuple[str, str]:
-    uncompiled, compiled = stdout.removeprefix("uncompiled:").split("\ncompiled:")
-    return uncompiled.strip(), compiled.strip()
+    """Return the printed uncompiled and compiled values, each of which may span several lines."""
+    blocks = {"uncompiled": [], "compiled": []}
+    current = None
+    for line in stdout.splitlines():
+        if line.startswith(("uncompiled", "compiled")):
+            current = line.split()[0]
+            line = line.split(":", 1)[1]
+        elif line.startswith("largest difference"):
+            current = None
+        if current:
+            blocks[current].append(line.strip())
+    return "\n".join(blocks["uncompiled"]), "\n".join(blocks["compiled"])
+
+
+def difference_path(source: str, config: str) -> str:
+    verdict = check_program(Program(source), "cpu", resolve_configs([config], "cpu"))
+    return verdict.findings[0]["mismatches"][0]["path"]
 
 
 def test_rendered_default_program_runs_without_the_tensor_factory(tmp_path):
-    script = render_repro(PROGRAM, "aot_eager", "cpu")
-    assert "T." not in script.split("def run")[0].split("def make_inputs")[1]
+    script = render_repro(PROGRAM, "aot_eager", "cpu", "[0]['out'][0]", "value")
+    assert "T." not in script and "def inputs():" in script
     done = run_script(script, tmp_path)
     assert done.returncode == 0, done.stderr[-500:]
-    assert done.stdout.strip() == ""
-
-
-def test_rendered_scenario_program_prints_both_runs(tmp_path):
-    done = run_script(render_repro(SCENARIO, "eager", "cpu"), tmp_path)
-    assert done.returncode == 0, done.stderr[-500:]
-    labels = [line.split(":")[0] for line in done.stdout.splitlines()]
-    assert labels == ["uncompiled", "compiled"]
     uncompiled, compiled = printed_runs(done.stdout)
     assert uncompiled == compiled
+
+
+def test_rendered_scenario_program_with_module_state_runs_each_run_in_a_fresh_module(tmp_path):
+    script = render_repro(SCENARIO, "eager", "cpu", "[1][1]", "python")
+    assert "runpy.run_path(__file__" in script and "SOURCE" not in script
+    done = run_script(script, tmp_path)
+    assert done.returncode == 0, done.stderr[-500:]
+    assert printed_runs(done.stdout) == ("[0, 1]", "[0, 1]")
 
 
 def test_rendered_scenario_draws_the_inputs_that_torchparity_draws(tmp_path):
@@ -165,38 +197,34 @@ def test_rendered_scenario_draws_the_inputs_that_torchparity_draws(tmp_path):
 
 
 def test_rendered_scenario_compiles_what_build_returns(tmp_path):
-    done = run_script(render_repro(BUILD, "eager", "cpu"), tmp_path)
+    done = run_script(render_repro(BUILD, "eager", "cpu", "[0]"), tmp_path)
     assert done.returncode == 0, done.stderr[-500:]
-    eager, compiled = printed_runs(done.stdout)
-    assert eager == compiled
+    uncompiled, compiled = printed_runs(done.stdout)
+    assert uncompiled.split("grad_fn")[0] == compiled.split("grad_fn")[0]
 
 
-def run_in_process(script: str) -> dict:
-    namespace = {"__name__": "__main__"}
-    exec(compile(script, "repro.py", "exec"), namespace)
-    return namespace
+def test_rendered_script_prints_a_self_referential_value_without_crashing(tmp_path):
+    path = difference_path(CYCLE, "eager")
+    done = run_script(render_repro(CYCLE, "eager", "cpu", path, "structure"), tmp_path)
+    assert done.returncode == 0, done.stderr[-500:]
+    uncompiled, compiled = printed_runs(done.stdout)
+    assert "<cycle>" in uncompiled and uncompiled != compiled
 
 
-def test_rendered_default_program_shows_alias_and_requires_grad_differences(monkeypatch, capsys):
+def test_rendered_default_program_shows_alias_and_requires_grad_differences(monkeypatch, tmp_path, capsys):
     for name in ("sin_wrong", "detaches"):
         use_backend(monkeypatch, name)
-    run_in_process(render_repro(VIEWS, "sin_wrong", "cpu"))
-    assert "['probe']" in capsys.readouterr().out
-    run_in_process(render_repro(VIEWS, detaches.__name__, "cpu"))
-    assert "requires_grad" in capsys.readouterr().out
+    for backend in ("sin_wrong", detaches.__name__):
+        path = difference_path(VIEWS, backend)
+        _, out = run_in_process(render_repro(VIEWS, backend, "cpu", path), tmp_path, capsys)
+        uncompiled, compiled = printed_runs(out)
+        assert uncompiled != compiled
 
 
-def test_rendered_default_program_ignores_differences_that_torchparity_accepts(monkeypatch, capsys):
-    use_backend(monkeypatch, "nudges")
-    assert check_program(Program(NEAR), "cpu", resolve_configs(["nudges"], "cpu")).status == "ok"
-    run_in_process(render_repro(NEAR, "nudges", "cpu"))
-    assert capsys.readouterr().out == ""
-
-
-def test_rendered_variants_draw_the_inputs_that_torchparity_checks():
-    namespace = run_in_process(render_repro(VARIANT, "eager", "cpu"))
+def test_rendered_variants_draw_the_inputs_that_torchparity_checks(tmp_path, capsys):
+    namespace, _ = run_in_process(render_repro(VARIANT, "eager", "cpu", "[1]['out'][0]"), tmp_path, capsys)
     torch.manual_seed(0)
-    drawn = [namespace["make_inputs"]()[0], namespace["make_inputs_resized"]()[0]]
+    drawn = [namespace["inputs"]()[0], namespace["inputs_resized"]()[0]]
     seed_everything(0)
     T = TensorFactory("cpu")
     expected = [T.randn(3), T.randn(5)]
@@ -217,16 +245,84 @@ def test_fixed_issue_programs_name_their_issue_device_and_configuration():
         assert facts.get("config", "inductor") in CONFIGS
 
 
-def test_rendered_default_program_shows_wrong_gradients_of_non_leaf_inputs(monkeypatch, capsys):
+def test_rendered_default_program_shows_wrong_gradients_of_non_leaf_inputs(monkeypatch, tmp_path, capsys):
     use_backend(monkeypatch, "scales_gradients")
     source = NON_LEAF_GRAD.replace("{layout}", ".contiguous(memory_format=torch.channels_last)")
-    run_in_process(render_repro(source, "scales_gradients", "cpu"))
-    assert "['grads']" in capsys.readouterr().out
+    path = difference_path(source, "scales_gradients")
+    assert "['grads']" in path
+    _, out = run_in_process(render_repro(source, "scales_gradients", "cpu", path), tmp_path, capsys)
+    uncompiled, compiled = printed_runs(out)
+    assert uncompiled != compiled
 
 
-def test_rendered_inference_configuration_compiles_without_grad(monkeypatch):
+def test_rendered_inference_configuration_compiles_without_grad(monkeypatch, tmp_path, capsys):
     monkeypatch.setitem(CONFIGS, "records", Config("records", backend="records_grad_mode", inference=True))
     GRAD_MODES.clear()
-    run_in_process(render_repro(VIEWS, "records", "cpu"))
+    run_in_process(render_repro(VIEWS, "records", "cpu", "[0]['out'][0]"), tmp_path, capsys)
     assert GRAD_MODES == [False]
     assert torch.is_grad_enabled()
+
+
+@pytest.mark.parametrize("source", [PARAMETER_GRAD, BUFFER, GLOBAL_LIST, GLOBAL_LIST_SCENARIO, OUTPUT_VIEWS])
+def test_rendered_script_shows_a_difference_in_module_state_globals_and_shared_storage(source, tmp_path):
+    verdict = check_program(Program(source), "cpu", resolve_configs(["eager"], "cpu"))
+    difference = verdict.findings[0]["mismatches"][0]
+    done = run_script(render_repro(source, "eager", "cpu", difference["path"], difference["kind"]), tmp_path)
+    assert done.returncode == 0, done.stderr[-500:]
+    uncompiled, compiled = printed_runs(done.stdout)
+    assert uncompiled != compiled, done.stdout
+
+
+PROFILES_OF_SPECIAL = """import torch
+
+def fn(x):
+    return x
+
+def scenario(f, T):
+    drawn = [T.special(9, profile=p) for p in ("special", "subnormal", "limits", "negative_zero")]
+    drawn += [T.special(9, dtype=torch.int8), T.special(9, dtype=torch.float16, p=0.9, profile="limits")]
+    return [torch.nan_to_num(d.double(), nan=0.5).tolist() for d in drawn]
+"""
+
+
+def test_rendered_script_draws_the_values_of_every_special_profile(tmp_path, capsys):
+    namespace, _ = run_in_process(render_repro(PROFILES_OF_SPECIAL, "eager", "cpu"), tmp_path, capsys)
+    module = load_module(Program(PROFILES_OF_SPECIAL))
+    seed_everything(0)
+    expected = module.scenario(module.fn, TensorFactory("cpu"))
+    assert namespace["run"](False) == expected
+
+
+def test_compile_call_of_other_compilers_can_run():
+    assert compile_call(CONFIGS["openvino"]) == (
+        "torch.compile(fn, backend='openvino', "
+        "options={'device': 'CPU', 'config': {'INFERENCE_PRECISION_HINT': 'f32'}})"
+    )
+    assert compile_call(CONFIGS["onnxruntime"]) == "torch.compile(fn, backend=onnxruntime_backend, dynamic=False)"
+    assert compile_call(CONFIGS["inductor-fullgraph"]) == "torch.compile(fn, fullgraph=True)"
+
+
+def test_rendered_onnxruntime_script_imports_its_backend_and_runs(tmp_path):
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("onnxscript")
+    done = run_script(render_repro(VIEWS, "onnxruntime", "cpu", "[0]['out'][0]", "value"), tmp_path)
+    assert done.returncode == 0, done.stderr[-500:]
+
+
+def test_rendered_compiled_autograd_script_compiles_the_backward_pass(tmp_path, capsys):
+    path = "[1]['grads'][0]"
+    text = render_repro(VIEWS, "inductor-compiled-autograd", "cpu", path, "value")
+    assert "compiled_autograd._enable(torch.compile)" in text
+    _, out = run_in_process(text, tmp_path, capsys)
+    uncompiled, compiled = printed_runs(out)
+    assert uncompiled == compiled
+
+
+def test_rendered_script_of_a_random_program_draws_the_same_numbers_in_each_run(tmp_path, capsys):
+    source = (
+        "import torch\n\ndef fn(x):\n    return x + torch.rand_like(x)\n\ndef inputs(T):\n    return (T.randn(3),)\n"
+    )
+    text = render_repro(source, "inductor", "cpu", "[0]['out']", "value", random=True)
+    _, out = run_in_process(text, tmp_path, capsys)
+    uncompiled, compiled = printed_runs(out)
+    assert uncompiled == compiled

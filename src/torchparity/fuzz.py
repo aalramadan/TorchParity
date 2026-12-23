@@ -3,13 +3,29 @@ import json
 import os
 import time
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
+from torchparity.child_check import build_of
+from torchparity.found_bugs import FOUND_BUGS, GONE, TEMPLATES_VARIABLE, probe_states
+from torchparity.run_folder import (
+    RUN_RECORD,
+    latest_records,
+    lock_run,
+    open_results,
+    read_json,
+    read_results,
+    same_build,
+    write_json,
+    write_text,
+)
 from torchparity.worker_pool import WorkerPool
 
 FAMILY_DEVICES = {"python": ("cpu",)}
 FAMILY_TIMEOUT = {"tensor": 600.0, "python": 120.0}
 FAMILY_RECYCLE = {"tensor": 150, "python": 1000}
+FINDING_FOLDERS = ("findings", "errors", "crashes")
+ENVIRONMENT = "environment"
 
 
 def finding_folder(out: Path, result: dict) -> Path:
@@ -27,8 +43,8 @@ def save_result(out: Path, result: dict) -> Path | None:
     folder = finding_folder(out, result)
     folder.mkdir(parents=True, exist_ok=True)
     if result.get("source"):
-        (folder / "program.py").write_text(result["source"])
-    (folder / "verdict.json").write_text(json.dumps(result["verdict"], indent=2) + "\n")
+        write_text(folder / "program.py", result["source"])
+    write_json(folder / "verdict.json", result["verdict"])
     return folder
 
 
@@ -44,13 +60,14 @@ def campaign_jobs(
     cuda_share: float,
     timeout: float,
     configs: tuple[str, ...] = (),
+    recheck: Iterable[int] = (),
 ):
-    """Yield one job per seed, alternating devices by the share of seeds that run on the GPU.
+    """Yield one job per seed, the seeds to check again first, alternating devices by the share of the GPU.
 
     Jobs with configs run under those configurations in place of the ones that each program picks.
     """
     allowed = family_devices(family, devices)
-    for i, seed in enumerate(itertools.count(first_seed)):
+    for i, seed in enumerate(itertools.chain(recheck, itertools.count(first_seed))):
         if "cuda" in allowed and "cpu" in allowed:
             device = "cuda" if (seed * 7919) % 1000 < cuda_share * 1000 else "cpu"
         else:
@@ -59,6 +76,28 @@ def campaign_jobs(
         if configs:
             job["configs"] = list(configs)
         yield job
+
+
+def seeds_to_recheck(records: list[dict], starts: list[int], rechecked: list[int]) -> tuple[list[int], list[int]]:
+    """Return the seeds that a stopped run dispatched without a result, and those already checked again once.
+
+    Each campaign checks the seeds from its first seed on in order, so a seed below the highest saved seed
+    of its campaign that has no record was in flight when the run stopped.
+    """
+    seen = {r["seed"] for r in records}
+    if not seen:
+        return [], []
+    # The machine failed these checks, for example by a lack of memory, and says nothing about their programs.
+    failed = {r["seed"] for r in latest_records(records) if r.get("status") == ENVIRONMENT}
+    bounds = sorted(set(starts) | {min(seen)})
+    missing = []
+    for start, end in zip(bounds, [*bounds[1:], None], strict=True):
+        inside = [s for s in seen if s >= start and (end is None or s < end)]
+        if inside:
+            missing += [s for s in range(start, max(inside)) if s not in seen]
+    missing = sorted(set(missing) | failed)
+    again = set(rechecked)
+    return [s for s in missing if s not in again], [s for s in missing if s in again]
 
 
 def campaign(
@@ -70,20 +109,111 @@ def campaign(
     first_seed: int = 0,
     cuda_share: float = 0.6,
     max_jobs: int | None = None,
+    all_templates: bool = False,
     configs: tuple[str, ...] = (),
 ) -> Counter:
     """Generate and check programs of a family for a number of minutes and save every finding."""
-    out.mkdir(parents=True, exist_ok=True)
+    lock = lock_run(out, "fuzz")
+    before = os.environ.get(TEMPLATES_VARIABLE)
+    try:
+        return _campaign(
+            family, out, workers, minutes, devices, first_seed, cuda_share, max_jobs, all_templates, configs
+        )
+    finally:
+        if before is None:
+            os.environ.pop(TEMPLATES_VARIABLE, None)
+        else:
+            os.environ[TEMPLATES_VARIABLE] = before
+        lock.close()
+
+
+def templates_to_switch(family: str, record: dict, build: dict, all_templates: bool) -> list[str]:
+    """Return the found bugs whose left-out templates a run switches on: those that the build no longer has.
+
+    The probes run once per build in child processes; their answers stay in the run record.
+    """
+    bugs = [bug for bug in FOUND_BUGS if bug.family == family]
+    if all_templates:
+        print(f"switched on the templates of every bug found before ({len(bugs)})", flush=True)
+        return [bug.id for bug in bugs]
+    saved = record.get("found_bugs", {})
+    if same_build(saved.get("build", {}), build):
+        states = saved.get("states", {})
+    else:
+        print(f"probing {len(bugs)} bugs found before on PyTorch {build.get('torch')}", flush=True)
+        _, states = probe_states(bugs)
+        record["found_bugs"] = {"build": build, "states": states}
+    gone = [bug.id for bug in bugs if states.get(bug.id) == GONE]
+    kept = [bug.id for bug in bugs if states.get(bug.id) != GONE]
+    if gone:
+        print(f"switched on the templates of {', '.join(gone)}: this build no longer shows these bugs", flush=True)
+    if kept:
+        print(
+            f"left out the templates of {len(kept)} bugs that this build still shows ({', '.join(kept)}); "
+            "--all-templates switches them on",
+            flush=True,
+        )
+    return gone
+
+
+def _campaign(
+    family: str,
+    out: Path,
+    workers: int,
+    minutes: float,
+    devices: tuple[str, ...],
+    first_seed: int,
+    cuda_share: float,
+    max_jobs: int | None,
+    all_templates: bool,
+    configs: tuple[str, ...],
+) -> Counter:
     os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
     counts: Counter = Counter()
+    records = read_results(out)
+    record = read_json(out / RUN_RECORD) or {}
+    campaigns = record.get("campaigns", [])
+    if records:
+        highest = max(r["seed"] for r in records)
+        first_seed = max(first_seed, highest + 1)
+        print(f"{out / 'results.jsonl'} holds seeds up to {highest}; continuing at seed {first_seed}", flush=True)
+    recheck, given_up = seeds_to_recheck(records, [c["first_seed"] for c in campaigns], record.get("rechecked", []))
+    if recheck:
+        print(f"checking again {len(recheck)} seeds that a stopped run left without a result", flush=True)
+    if given_up:
+        print(f"left out {len(given_up)} seeds that stopped twice without a result: {given_up[:10]}", flush=True)
+    build = build_of()
+    if record.get("build") and not same_build(record["build"], build):
+        print(
+            f"note: this run was started with PyTorch {record['build'].get('torch')}; "
+            f"the programs checked from now on run on PyTorch {build.get('torch')}",
+            flush=True,
+        )
+    switched = templates_to_switch(family, record, build, all_templates)
+    os.environ[TEMPLATES_VARIABLE] = ",".join(switched)
     started = time.time()
+    campaigns.append(
+        {
+            "first_seed": first_seed,
+            "build": build,
+            "templates_of_found_bugs": switched,
+            "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    )
+    record.update(
+        family=family,
+        build=build,
+        campaigns=campaigns,
+        rechecked=sorted(set(record.get("rechecked", [])) | set(recheck)),
+    )
+    write_json(out / RUN_RECORD, record)
+    print(
+        f"checking {family} programs on {', '.join(family_devices(family, devices))} with PyTorch "
+        f"{build.get('torch')} for {minutes:g} minutes",
+        flush=True,
+    )
     last_report = [started]
-    path = out / "results.jsonl"
-    seeds = [json.loads(line)["seed"] for line in path.read_text().splitlines() if line] if path.exists() else []
-    if seeds:
-        first_seed = max(first_seed, max(seeds) + 1)
-        print(f"{path} holds seeds up to {max(seeds)}; continuing at seed {first_seed}", flush=True)
-    results = path.open("a")
+    results = open_results(out)
     timeout = FAMILY_TIMEOUT.get(family, 600.0)
 
     def on_result(result: dict) -> None:
@@ -102,7 +232,7 @@ def campaign(
             "severity": "gross" if gross else "precision" if flagged else "",
             "folder": str(folder.relative_to(out)) if folder else None,
         }
-        if verdict["status"] in ("invalid", "generator-error") and verdict.get("eager_error"):
+        if verdict["status"] in ("invalid", "generator-error", ENVIRONMENT) and verdict.get("eager_error"):
             record["error"] = verdict["eager_error"][:200]
         results.write(json.dumps(record) + "\n")
         results.flush()
@@ -117,15 +247,30 @@ def campaign(
             )
 
     pool = WorkerPool(workers, out / "workers", timeout, FAMILY_RECYCLE.get(family, 200))
-    source = campaign_jobs(family, devices, first_seed, cuda_share, timeout, configs)
+    source = campaign_jobs(family, devices, first_seed, cuda_share, timeout, configs, recheck)
     if max_jobs is not None:
         source = itertools.islice(source, max_jobs)
+    interrupted = False
     try:
         pool.run(source, on_result, until=started + minutes * 60)
+    except KeyboardInterrupt:
+        interrupted = True
     finally:
         pool.close()
         results.close()
-    print(
-        f"done {sum(counts.values())} programs: " + ", ".join(f"{k} {v}" for k, v in counts.most_common()), flush=True
-    )
+    totals = ", ".join(f"{k} {v}" for k, v in counts.most_common())
+    if interrupted:
+        print(f"interrupted after {sum(counts.values())} programs: {totals}; run the same command to continue")
+    else:
+        print(f"done {sum(counts.values())} programs: {totals}", flush=True)
+    print(closing_line(out), flush=True)
     return counts
+
+
+def closing_line(out: Path) -> str:
+    """Return the line that names the findings saved in a run folder and the next command."""
+    saved = {name: sum(1 for p in (out / name).glob("*") if p.is_dir()) for name in FINDING_FOLDERS}
+    if not any(saved.values()):
+        return f"saved the outcome of each program in {out / 'results.jsonl'}; no finding yet"
+    parts = ", ".join(f"{name}/ {count}" for name, count in saved.items() if count)
+    return f"saved {sum(saved.values())} findings in {out} ({parts}); next: torchparity reduce {out}"
