@@ -16,7 +16,9 @@ def output_views(values: list) -> list[tuple[int, list[int], list[int], int] | N
     owners: dict[int, int] = {}
     for i, value in enumerate(values):
         if isinstance(value, torch.Tensor) and _static(value) and value.storage_offset() == 0 and value.is_contiguous():
-            owners.setdefault(value.untyped_storage()._cdata, i)
+            owner = owners.setdefault(value.untyped_storage()._cdata, i)
+            if value.numel() > values[owner].numel():
+                owners[value.untyped_storage()._cdata] = i
     views: list[tuple[int, list[int], list[int], int] | None] = []
     for i, value in enumerate(values):
         owner = owners.get(value.untyped_storage()._cdata) if isinstance(value, torch.Tensor) else None
