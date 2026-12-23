@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -469,6 +470,18 @@ def test_version_prints_the_version_of_the_package(capsys):
         main(["--version"])
     assert exit_info.value.code == 0
     assert capsys.readouterr().out.strip() == f"torchparity {torchparity.__version__}"
+
+
+def test_version_of_the_package_matches_the_version_of_pyproject():
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]
+    assert torchparity.__version__ == project["version"]
+
+
+def test_a_program_without_inputs_is_named_without_a_path_that_a_wheel_lacks(tmp_path):
+    program = tmp_path / "program.py"
+    program.write_text("def fn(x):\n    return x\n")
+    message = cli.program_problem(program)
+    assert message is not None and "inputs(T)" in message and "examples/" not in message
 
 
 def test_every_option_of_every_command_has_a_help_text():

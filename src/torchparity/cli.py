@@ -482,7 +482,7 @@ def program_problem(path: Path) -> str | None:
     if not names & {"inputs", "scenario"}:
         return (
             f"{path} defines no inputs(T); a program file defines inputs(T), which returns the arguments of fn, "
-            "as examples/format_spec.py shows"
+            "as the example of the README shows"
         )
     return None
 
