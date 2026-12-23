@@ -247,6 +247,22 @@ def test_campaign_checks_only_the_requested_configurations_and_caches_the_passed
     assert [keys for keys in asked if keys] == [["cpu:openvino"], ["cpu:openvino"]]
 
 
+def test_campaign_gives_its_timeout_to_the_pool_and_to_each_job(tmp_path, monkeypatch):
+    seen = []
+
+    class TimedPool(fake_pool([PRECISION])):
+        def __init__(self, size, folder, timeout, recycle=200):
+            seen.append(timeout)
+
+        def run(self, jobs, on_result, until=None):
+            seen.extend(job["timeout"] for job in jobs)
+
+    monkeypatch.setattr(fuzz, "WorkerPool", TimedPool)
+    campaign("python", tmp_path, 1, 1.0, ("cpu",), max_jobs=2, timeout=30.0)
+    campaign("python", tmp_path / "default", 1, 1.0, ("cpu",), max_jobs=1)
+    assert seen == [30.0, 30.0, 30.0, fuzz.FAMILY_TIMEOUT["python"], fuzz.FAMILY_TIMEOUT["python"]]
+
+
 def test_campaign_jobs_run_only_on_devices_where_a_requested_configuration_applies():
     jobs = list(itertools.islice(campaign_jobs("tensor", ("cpu", "cuda"), 0, 0.6, 600.0, ("openvino",)), 20))
     assert {job["device"] for job in jobs} == {"cpu"}

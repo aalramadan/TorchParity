@@ -140,8 +140,12 @@ class WorkerPool:
         return job
 
     def run(self, jobs: Iterator[dict], on_result: Callable[[dict], None], until: float | None = None) -> None:
-        """Feed jobs to idle workers and pass each result to on_result, until the jobs or the time run out."""
+        """Feed jobs to idle workers and pass each result to on_result, until the jobs or the time run out.
+
+        A check still running when the time runs out goes on until its result or its timeout, so a hang gets a record.
+        """
         self.pending.clear()
+        noted = False
         while True:
             now = time.time()
             for worker in self.workers:
@@ -163,6 +167,14 @@ class WorkerPool:
             busy = [w for w in self.workers if w.job is not None]
             if not busy:
                 return
+            if not noted and until is not None and time.time() > until + DEADLINE_GRACE:
+                noted = True
+                left = max(w.deadline for w in busy) - time.time()
+                print(
+                    f"waiting for {len(busy)} {'check' if len(busy) == 1 else 'checks'} that may hang, "
+                    f"at most {left:.0f} s until the timeout; --timeout sets a shorter one",
+                    flush=True,
+                )
             wait([w.conn for w in busy], timeout=1.0)
             for worker in busy:
                 alive = worker.process.is_alive()
@@ -170,9 +182,6 @@ class WorkerPool:
                     self._receive(worker, on_result)
                 elif not alive:
                     self._lost(worker, "crash", on_result)
-                elif until is not None and time.time() > until + DEADLINE_GRACE:
-                    worker.stop()
-                    worker.start()
                 elif time.time() > worker.deadline:
                     self._lost(worker, "timeout", on_result)
 

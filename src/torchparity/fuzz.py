@@ -135,13 +135,17 @@ def campaign(
     max_jobs: int | None = None,
     all_templates: bool = False,
     configs: tuple[str, ...] = (),
+    timeout: float | None = None,
 ) -> Counter:
-    """Generate and check programs of a family for a number of minutes and save every finding."""
+    """Generate and check programs of a family for a number of minutes and save every finding.
+
+    A check that runs longer than timeout seconds, by default the one of the family, counts as a timeout.
+    """
     lock = lock_run(out, "fuzz")
     before = {name: os.environ.get(name) for name in (TEMPLATES_VARIABLE, UNAVAILABLE_VARIABLE)}
     try:
         return _campaign(
-            family, out, workers, minutes, devices, first_seed, cuda_share, max_jobs, all_templates, configs
+            family, out, workers, minutes, devices, first_seed, cuda_share, max_jobs, all_templates, configs, timeout
         )
     finally:
         for name, value in before.items():
@@ -222,6 +226,7 @@ def _campaign(
     max_jobs: int | None,
     all_templates: bool,
     configs: tuple[str, ...],
+    timeout: float | None,
 ) -> Counter:
     counts: Counter = Counter()
     # A folder may also hold the findings of check --out, whose seeds are names of program files.
@@ -273,7 +278,7 @@ def _campaign(
     )
     last_report = [started]
     results = open_results(out)
-    timeout = FAMILY_TIMEOUT.get(family, 600.0)
+    timeout = timeout or FAMILY_TIMEOUT.get(family, 600.0)
 
     def on_result(result: dict) -> None:
         verdict = result["verdict"]

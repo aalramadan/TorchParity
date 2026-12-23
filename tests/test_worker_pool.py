@@ -108,17 +108,19 @@ def test_workers_recycled_by_count_or_killed_leave_no_temporary_folders(tmp_path
     assert list(tmp_path.rglob("torchparity-*")) == []
 
 
-def test_running_jobs_stop_soon_after_the_deadline(tmp_path, monkeypatch):
-    monkeypatch.setattr(pool_module, "DEADLINE_GRACE", 2.0)
-    pool = WorkerPool(1, tmp_path, timeout=30)
+def test_a_hang_running_past_the_deadline_ends_at_its_timeout_with_a_record(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(pool_module, "DEADLINE_GRACE", 1.0)
+    pool = WorkerPool(1, tmp_path, timeout=8)
     results = []
     started = time.time()
     try:
         pool.run(iter([{"id": 0, "source": HANG, "device": "cpu", "configs": ["eager"]}]), results.append, started + 1)
     finally:
         pool.close()
-    assert results == []
+    assert [r["verdict"]["status"] for r in results] == ["timeout"]
+    assert results[0]["source"] == HANG
     assert time.time() - started < 25
+    assert "waiting for 1 check" in capsys.readouterr().out
 
 
 def test_crash_verdict_names_the_family_and_seed_of_the_job(tmp_path):

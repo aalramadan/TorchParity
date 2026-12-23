@@ -15,7 +15,7 @@ from torchparity.compile_configs import CONFIGS, resolve_configs
 from torchparity.finding_report import SCRIPT, write_report
 from torchparity.findings import PER_GROUP, complete_reductions, group_findings, reduce_run, triage_groups
 from torchparity.found_bugs import FOUND_BUGS, PRESENT, probe_states
-from torchparity.fuzz import FAMILY_DEVICES, campaign, counted, family_devices, save_result
+from torchparity.fuzz import FAMILY_DEVICES, FAMILY_TIMEOUT, campaign, counted, family_devices, save_result
 from torchparity.generators import FAMILIES, generate
 from torchparity.gui.gui_command import add_gui_parser, run_gui
 from torchparity.preflight import (
@@ -157,6 +157,13 @@ def campaign_options() -> argparse.ArgumentParser:
         "--cuda-share", type=share, default=0.6, help="share of the seeds that run on the GPU (default: %(default)s)"
     )
     options.add_argument("--max-programs", type=positive_int, help="stop after this many programs")
+    defaults = ", ".join(f"{seconds:g} for {family} programs" for family, seconds in FAMILY_TIMEOUT.items())
+    options.add_argument(
+        "--timeout",
+        type=positive_float,
+        help="seconds before a check counts as a timeout; a run waits this long for a check that hangs at its end"
+        f" (default: {defaults})",
+    )
     options.add_argument(
         "--configs",
         default="",
@@ -448,6 +455,7 @@ def campaign_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace
         args.max_programs,
         args.all_templates,
         configs,
+        args.timeout,
     )
 
 
