@@ -2,6 +2,7 @@ import argparse
 import ast
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import time
@@ -312,6 +313,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Run the torchparity command line."""
+    # Inductor would start a compile process per CPU in each worker, probe, and preflight child of a command.
+    os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command in RUN_COMMANDS and not (args.run / "results.jsonl").is_file():

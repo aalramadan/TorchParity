@@ -223,7 +223,6 @@ def _campaign(
     all_templates: bool,
     configs: tuple[str, ...],
 ) -> Counter:
-    os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
     counts: Counter = Counter()
     # A folder may also hold the findings of check --out, whose seeds are names of program files.
     records = [r for r in read_results(out) if r.get("family") == family and type(r.get("seed")) is int]

@@ -130,11 +130,7 @@ def failed_pairs(keys: list[str], timeout: float = 900.0) -> dict[str, str]:
         return {}
     with tempfile.TemporaryDirectory(prefix="torchparity-preflight-") as folder:
         out = Path(folder) / "results.jsonl"
-        environment = dict(
-            child_environment(),
-            TORCHINDUCTOR_CACHE_DIR=str(Path(folder) / "inductor-cache"),
-            TORCHINDUCTOR_COMPILE_THREADS="1",
-        )
+        environment = dict(child_environment(), TORCHINDUCTOR_CACHE_DIR=str(Path(folder) / "inductor-cache"))
         command = [sys.executable, "-m", "torchparity.preflight", str(out), *keys]
         try:
             process = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=timeout)

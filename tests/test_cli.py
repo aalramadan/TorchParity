@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -596,3 +597,10 @@ def test_summary_names_reduce_while_a_finding_lacks_its_reduction_and_groups_aft
     (folder / "reduced.json").write_text(json.dumps({"reproduced": True}))
     assert main(["summary", str(tmp_path)]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == f"next: torchparity groups {tmp_path}"
+
+
+def test_every_command_limits_inductor_to_one_compile_thread_in_its_children(tmp_path, monkeypatch):
+    monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising=False)
+    (tmp_path / "results.jsonl").write_text("")
+    assert main(["summary", str(tmp_path)]) == 0
+    assert os.environ["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
