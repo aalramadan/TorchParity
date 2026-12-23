@@ -22,6 +22,8 @@ except ImportError:
     tqdm = None
 
 MAX_RESIDENT_MB = float(os.environ.get("TORCHPARITY_MAX_RESIDENT_MB", "2000"))
+# The CUDA context that the first CUDA check sets up takes about 550 MB, which no later check adds again.
+FIRST_JOB_ALLOWANCE_MB = 1024.0
 CUDA_FAILURES = ("CUDA error", "CUDA driver error", "CUDA out of memory", "AcceleratorError")
 ENVIRONMENT_FAILURES = (
     "file too short",
@@ -86,6 +88,8 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
     log = os.open(folder_path / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     os.dup2(log, 1)
     os.dup2(log, 2)
+    start = _resident_mb()
+    limit = None
     while True:
         try:
             job = conn.recv()
@@ -101,7 +105,10 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
         verdict = result["verdict"]
         broken = verdict["status"] in ("generator-error", "environment") or _cuda_failed(verdict)
         broken = broken or _call_broke_the_process(verdict)
-        result["recycle"] = broken or changed or _resident_mb() > MAX_RESIDENT_MB
+        resident = _resident_mb()
+        if limit is None:
+            limit = memory_limit(start, resident)
+        result["recycle"] = broken or changed or resident > limit
         conn.send(result)
         if result["recycle"]:
             return
@@ -132,6 +139,11 @@ def _call_broke_the_process(verdict: dict) -> bool:
         and not (f.get("error") or "").startswith("BackendCompilerFailed")
         for f in verdict.get("findings", [])
     )
+
+
+def memory_limit(start_mb: float, after_first_mb: float) -> float:
+    """Return the resident memory above which a worker restarts, beside what its first job set up, up to a bound."""
+    return MAX_RESIDENT_MB + min(max(after_first_mb - start_mb, 0.0), FIRST_JOB_ALLOWANCE_MB)
 
 
 def _resident_mb() -> float:

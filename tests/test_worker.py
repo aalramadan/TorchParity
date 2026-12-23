@@ -1,4 +1,11 @@
-from torchparity.worker import _call_broke_the_process, _cuda_failed, _environment_failure
+from torchparity.worker import (
+    FIRST_JOB_ALLOWANCE_MB,
+    MAX_RESIDENT_MB,
+    _call_broke_the_process,
+    _cuda_failed,
+    _environment_failure,
+    memory_limit,
+)
 from torchparity.worker_pool import WorkerPool
 
 CUDA_FAILURE = """import torch
@@ -56,3 +63,11 @@ def test_worker_restarts_after_a_failed_call_of_iree_but_not_after_a_failed_comp
     assert not _call_broke_the_process(verdict("iree", "BackendCompilerFailed: RuntimeError: JIT compilation failed"))
     assert not _call_broke_the_process(verdict("inductor", failed_call))
     assert not _call_broke_the_process({"eager_error": None, "findings": [{"config": "iree", "kind": "mismatch"}]})
+
+
+def test_the_memory_limit_of_a_worker_leaves_out_what_its_first_job_set_up_up_to_a_bound():
+    # Resident memory of a worker after the import and after its first check, measured on the CPU and on CUDA.
+    assert memory_limit(717, 822) == MAX_RESIDENT_MB + 105
+    assert memory_limit(716, 1266) == MAX_RESIDENT_MB + 550
+    assert memory_limit(716, 9000) == MAX_RESIDENT_MB + FIRST_JOB_ALLOWANCE_MB
+    assert memory_limit(900, 800) == MAX_RESIDENT_MB
