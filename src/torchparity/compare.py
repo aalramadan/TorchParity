@@ -6,8 +6,10 @@ from torchparity.tensor_inputs import TensorSnapshot
 from torchparity.value_paths import Leaf, normalize_repr
 
 ULPS = 12.0
+SCALE_ULPS = 4.0
 SPREAD = 3.0
 NOISE = 6.0
+NOISE_QUANTILE = 0.9
 FLOOR = 1.0
 FAR_STEPS = 64.0
 FAR_SHARE = 1e-2
@@ -229,8 +231,9 @@ def _beyond_rounding(
         return None
     worst = int(torch.argmax(torch.where(beyond, error / allowed.clamp_min(1e-300), -1.0)))
     target = r if r is not None else e
-    relative = (error / (target.abs() + _rms(target)).clamp_min(1e-300))[beyond]
-    severity = "gross" if float(relative.max()) > GROSS.get(dtype, GROSS_DEFAULT) else "precision"
+    share = GROSS.get(dtype, GROSS_DEFAULT)
+    gross = error > share * target.abs() + share * _scale(target)
+    severity = "gross" if bool((gross & beyond).any()) else "precision"
     return beyond, worst, float(error[worst]), float(allowed[worst]), severity
 
 
@@ -282,18 +285,31 @@ def _compare_float(
 def _error_and_allowance(
     dtype: torch.dtype, e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return the error of each compiled element and the error that rounding allows there."""
+    """Return the error of each compiled element and the error that rounding allows there.
+
+    The allowance adds steps of the dtype at the element to fewer steps at the median magnitude of the tensor.
+    Each product is formed before the sum, therefore values near the largest float keep a finite allowance.
+    """
     eps = torch.finfo(_REAL.get(dtype, dtype)).eps
     direct_error = (c - e).abs()
-    direct_allowed = ULPS * eps * (torch.maximum(e.abs(), c.abs()) + _rms(e) + FLOOR)
+    direct_allowed = ULPS * eps * torch.maximum(e.abs(), c.abs()) + SCALE_ULPS * eps * _scale(e)
     if r is None:
         return direct_error, direct_allowed
     eager_error = (e - r).abs()
     error = (c - r).abs()
-    far = eager_error > max(FAR_STEPS * eps, FAR_SHARE) * (r.abs() + _rms(r))
-    # A tensor of zeros gives no scale, so the floor of the direct comparison applies there.
-    allowed = SPREAD * eager_error + NOISE * _rms(eager_error[~far]) + ULPS * eps * (r.abs() + (_rms(r) or FLOOR))
-    return torch.where(far, torch.minimum(direct_error, error), error), torch.where(far, direct_allowed, allowed)
+    scale = _scale(r)
+    share = max(FAR_STEPS * eps, FAR_SHARE)
+    far = eager_error > share * r.abs() + share * scale
+    allowed = (
+        SPREAD * eager_error
+        + NOISE * _upper_quantile(eager_error[~far])
+        + ULPS * eps * r.abs()
+        + SCALE_ULPS * eps * scale
+    )
+    # Where float64 lies far from the uncompiled run, a compiled value passes that is no farther from it.
+    far_error = torch.minimum(direct_error, error)
+    far_allowed = torch.where(error <= eager_error, torch.maximum(direct_allowed, far_error), direct_allowed)
+    return torch.where(far, far_error, error), torch.where(far, far_allowed, allowed)
 
 
 def _signed_zeros(e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None) -> torch.Tensor:
@@ -303,8 +319,17 @@ def _signed_zeros(e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None) -> t
     return differ
 
 
-def _rms(t: torch.Tensor) -> float:
-    return float(t.square().mean().sqrt()) if t.numel() else 0.0
+def _scale(t: torch.Tensor) -> float:
+    """Return the median magnitude of the nonzero elements, which one outlier cannot move, or FLOOR without any."""
+    magnitudes = t.abs()[t != 0]
+    return float(magnitudes.median()) if magnitudes.numel() else FLOOR
+
+
+def _upper_quantile(t: torch.Tensor) -> float:
+    """Return the value below which NOISE_QUANTILE of the elements lie, or 0 for an empty tensor."""
+    if not t.numel():
+        return 0.0
+    return float(t.reshape(-1).kthvalue(int(NOISE_QUANTILE * (t.numel() - 1)) + 1).values)
 
 
 def _first_index(mask: torch.Tensor) -> tuple[int, ...]:

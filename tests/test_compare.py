@@ -278,7 +278,7 @@ def test_an_element_where_float64_took_another_path_falls_back_to_the_direct_com
     agreeing = eager.clone()
     agreeing[0] = steps_up(agreeing[0], 2)
     wrong = eager.clone()
-    wrong[0] = 4.0
+    wrong[0] = 8.0
     assert compare_tensor("out", snap(eager), snap(agreeing), snap(reference)) is None
     assert compare_tensor("out", snap(eager), snap(wrong), snap(reference)) is not None
 
@@ -307,3 +307,58 @@ def test_strings_that_differ_in_memory_addresses_only_are_equal():
     assert not compare_runs(flatten([uncompiled]), flatten([dots]), None)
     assert compare_runs(flatten([uncompiled + "a"]), flatten([compiled + "b"]), None)
     assert compare_runs(flatten(["Point(x=3)"]), flatten(["<str object at 0x7047e1848670>"]), None)
+
+
+def test_one_large_element_does_not_hide_negated_values_in_16_bit_tensors():
+    for dtype in (torch.float16, torch.bfloat16):
+        eager = torch.randn(64, generator=torch.Generator().manual_seed(0)).to(dtype)
+        eager[0] = 1e4
+        compiled = -eager
+        compiled[0] = eager[0]
+        for reference in (snap(eager.double()), None):
+            found = compare_tensor("out", snap(eager), snap(compiled), reference)
+            assert found is not None and found.severity == "gross", (dtype, reference is None)
+
+
+def test_a_small_element_wrong_by_a_tenth_is_flagged_beside_larger_ones():
+    generator = torch.Generator().manual_seed(0)
+    spread = torch.randn(4096, generator=generator, dtype=torch.float64).mul(1.5).exp()
+    heavy = (torch.randn(4096, generator=generator, dtype=torch.float64) * spread).half()
+    normal = (torch.randn(64, generator=generator) * 1.5).bfloat16()
+    for eager, index, wrong in ((heavy, 100, 0.165), (normal, 5, -0.05)):
+        eager[index] = 0.15 if eager is heavy else 0.05
+        compiled = eager.clone()
+        compiled[index] = wrong
+        found = compare_tensor("out", snap(eager), snap(compiled), snap(eager.double()))
+        assert found is not None and found.detail.startswith(f"1 of {eager.numel()} "), eager.dtype
+
+
+def test_without_float64_negated_or_zeroed_small_outputs_are_flagged():
+    small = torch.full((8,), 0.02, dtype=torch.bfloat16)
+    tiny = torch.full((8,), 1e-6)
+    for eager, compiled in ((small, -small), (small, torch.zeros_like(small)), (tiny, torch.zeros_like(tiny))):
+        found = compare_tensor("out", snap(eager), snap(compiled), None)
+        assert found is not None and found.kind == "value", (eager.dtype, compiled[0].item())
+
+
+def test_float64_values_near_the_largest_float_keep_a_finite_allowance():
+    eager = torch.tensor([5e307, 1.0, 2.0, 3.0], dtype=torch.float64)
+    compiled = torch.tensor([5e307, 1.0, -2.0, 0.0], dtype=torch.float64)
+    for reference in (snap(eager.clone()), None):
+        found = compare_tensor("out", snap(eager), snap(compiled), reference)
+        assert found is not None and found.detail.startswith("2 of 4 "), reference is None
+    largest = torch.tensor([torch.finfo(torch.float64).max, -1e300, 1.0], dtype=torch.float64)
+    below = torch.nextafter(torch.nextafter(largest, torch.zeros_like(largest)), torch.zeros_like(largest))
+    assert compare_tensor("out", snap(largest), snap(below), snap(largest.clone())) is None
+    assert compare_tensor("out", snap(largest), snap(below), None) is None
+
+
+def test_a_far_element_passes_when_compiled_is_no_farther_from_float64_than_uncompiled():
+    reference = torch.tensor([-0.478, 0.5, -0.25, 0.75], dtype=torch.float64)
+    eager = reference.bfloat16()
+    eager[0] = 0.367
+    closer, farther = eager.clone(), eager.clone()
+    closer[0] = -0.124
+    farther[0] = 1.0
+    assert compare_tensor("out", snap(eager), snap(closer), snap(reference)) is None
+    assert compare_tensor("out", snap(eager), snap(farther), snap(reference)) is not None
