@@ -366,6 +366,44 @@ def test_reducer_drops_class_members_and_parameters_that_fn_never_reads():
     assert "def fn(data)" in reduced and "T.randn" not in reduced
 
 
+MODEL_PROGRAM = """import torch
+
+class Model(torch.nn.Module):
+
+    def __init__(self):
+        super().__init__()
+        self.lin0 = torch.nn.Linear(3, 3)
+        self.lin1 = torch.nn.Linear(3, 3)
+        self.register_buffer('buf2', torch.ones(3))
+
+    def forward(self, a0):
+        v0 = self.lin0(a0)
+        v1 = self.lin1(v0)
+        v2 = a0.sin()
+        v3 = v1 + self.buf2
+        return (v2, v3)
+
+def inputs(T):
+    a0 = T.randn(3)
+    return (a0,)
+"""
+
+
+def test_reducer_shrinks_the_forward_and_init_methods_of_a_model(monkeypatch):
+    use_backend(monkeypatch, "sin_wrong")
+    reduced = Reducer(InlinePool(), mismatch_target("sin_wrong")).reduce(MODEL_PROGRAM)
+    assert "a0.sin()" in reduced
+    assert "lin0" not in reduced and "lin1" not in reduced and "buf2" not in reduced
+
+
+def test_reducer_drops_the_draws_that_literal_inputs_left_dead(monkeypatch):
+    use_backend(monkeypatch, "sin_wrong")
+    source = TWO_DIFFERENCES.replace("    a1 = T.randn(4)\n", "    a1 = T.randn(4)\n    T.randn(5)\n    T.mask(2)\n")
+    reduced = Reducer(InlinePool(), mismatch_target("sin_wrong")).reduce(source)
+    inputs = reduced.split("def inputs")[1]
+    assert all(line.strip().startswith(("a0 =", "return", "(T)")) for line in inputs.splitlines() if line.strip())
+
+
 def test_literal_inputs_write_an_arithmetic_progression_as_a_comprehension():
     source = (
         "import torch\n\ndef fn(a0):\n    return (a0 * 2,)\n\n"
