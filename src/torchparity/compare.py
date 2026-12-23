@@ -25,6 +25,7 @@ TOLERANCE = {
 GROSS = {torch.float16: 5e-2, torch.bfloat16: 5e-2}
 GROSS_DEFAULT = 1e-2
 _REAL = {torch.complex64: torch.float32, torch.complex128: torch.float64}
+_NARROWER = {torch.float64: torch.float32, torch.complex128: torch.complex64}
 
 
 @dataclass
@@ -176,7 +177,8 @@ def _compare_number(e: Leaf, c: Leaf, r: Leaf | None) -> Mismatch | None:
         part = _first_index(bad)[0]
         return Mismatch(e.path, "python", "gross", detail, **_number_element(et, ct, rt, parts, part, bad))
     finite = _finite(et, ct, rt)
-    beyond = _beyond_rounding(torch.float64, et[finite], ct[finite], rt[finite] if rt is not None else None)
+    dtype = _judged_dtype(torch.float64, et, ct)
+    beyond = _beyond_rounding(dtype, et[finite], ct[finite], rt[finite] if rt is not None else None)
     if beyond is not None:
         elements, worst, error, allowed, severity = beyond
         detail += f"; error {error:.3g}, allowed {allowed:.3g}"
@@ -222,7 +224,9 @@ def compare_tensor(
     if et.dtype != ct.dtype:
         return Mismatch(path, "dtype", "gross", f"uncompiled {et.dtype}, compiled {ct.dtype}")
     if et.shape != ct.shape:
-        return Mismatch(path, "shape", "gross", f"uncompiled {tuple(et.shape)}, compiled {tuple(ct.shape)}")
+        if not _same_values_within_rounding(et, ct):
+            return Mismatch(path, "shape", "gross", f"uncompiled {tuple(et.shape)}, compiled {tuple(ct.shape)}")
+        values = False
     if e.device != c.device:
         return Mismatch(path, "device", "gross", f"uncompiled on {e.device}, compiled on {c.device}")
     if e.type_name != c.type_name:
@@ -244,7 +248,54 @@ def compare_tensor(
     if et.is_complex():
         et, ct = torch.view_as_real(et), torch.view_as_real(ct)
         rt = torch.view_as_real(rt) if rt is not None else None
-    return _compare_float(path, e.tensor.dtype, et.double(), ct.double(), rt.double() if rt is not None else None)
+    et, ct = et.double(), ct.double()
+    dtype = _judged_dtype(e.tensor.dtype, et, ct)
+    return _compare_float(path, dtype, et, ct, rt.double() if rt is not None else None)
+
+
+def _judged_dtype(dtype: torch.dtype, e: torch.Tensor, c: torch.Tensor) -> torch.dtype:
+    """Return float32 for float64 values that all lie on the float32 grid, as .item() of a float32 tensor gives.
+
+    Values that all lie on the bfloat16 grid as well, such as 0.5 or a power of two, keep the float64 rule.
+    """
+    narrower = _NARROWER.get(dtype)
+    if narrower is None:
+        return dtype
+    values = torch.cat((e.reshape(-1), c.reshape(-1)))
+    values = values[torch.isfinite(values)]
+    on_float32 = bool((values.float().double() == values).all())
+    short = bool((values.bfloat16().double() == values).all())
+    return narrower if on_float32 and not short else dtype
+
+
+def _same_values_within_rounding(e: torch.Tensor, c: torch.Tensor) -> bool:
+    """Return whether 1-D floating tensors of two lengths hold the same values within rounding.
+
+    The output of unique, for one, gains or loses an element where values round apart or together.
+    """
+    if e.dim() != 1 or c.dim() != 1 or not e.is_floating_point():
+        return False
+    eps = torch.finfo(e.dtype).eps
+    e, c = e.double(), c.double()
+    if _nonfinite_classes(e).unique().tolist() != _nonfinite_classes(c).unique().tolist():
+        return False
+    e, c = e[torch.isfinite(e)], c[torch.isfinite(c)]
+    if not (e.numel() and c.numel()):
+        return e.numel() == c.numel()
+    # Repeated values that only one run has are no rounding effect, as when unique keeps a duplicate.
+    if e.numel() - e.unique().numel() != c.numel() - c.unique().numel():
+        return False
+    return _matched(e, c, eps) and _matched(c, e, eps)
+
+
+def _matched(values: torch.Tensor, others: torch.Tensor, eps: float) -> bool:
+    """Return whether each value lies within the rounding allowance of the nearest of the others."""
+    others = others.sort().values
+    above = torch.searchsorted(others, values).clamp(max=others.numel() - 1)
+    below = (above - 1).clamp(min=0)
+    nearest = torch.minimum((others[above] - values).abs(), (others[below] - values).abs())
+    allowed = ULPS * eps * (values.abs() + nearest) + SCALE_ULPS * eps * _scale(values)
+    return bool((nearest <= allowed).all())
 
 
 def _compare_exact(path: str, et: torch.Tensor, ct: torch.Tensor, rt: torch.Tensor | None) -> Mismatch | None:

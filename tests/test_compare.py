@@ -410,3 +410,32 @@ def test_an_integer_mismatch_keeps_its_first_element_as_fields():
     assert found is not None
     fields = found.to_dict()
     assert [fields[name] for name in ("count", "total", "index", "uncompiled", "compiled")] == [1, 3, [1], 1, 5]
+
+
+def test_float64_values_on_the_float32_grid_are_judged_at_the_tolerance_of_float32():
+    # x.sum().item() of a float32 tensor, summed in another order by Inductor.
+    eager, compiled = -3.141735553741455, -3.141735792160034
+    assert compare_runs([Leaf("a", "float", eager)], [Leaf("a", "float", compiled)], [Leaf("a", "float", eager)]) == []
+    assert compare_runs([Leaf("a", "float", eager)], [Leaf("a", "float", compiled)], None) == []
+    tensor = torch.tensor([eager + 1, 0.5], dtype=torch.float64)
+    summed = torch.tensor([compiled + 1, 0.5], dtype=torch.float64)
+    assert compare_tensor("out", snap(tensor), snap(summed), snap(tensor.clone())) is None
+    off_grid = compare_runs([Leaf("a", "float", 1 / 3)], [Leaf("a", "float", 1 / 3 + 2.4e-7)], None)
+    wrong = compare_runs([Leaf("a", "float", eager)], [Leaf("a", "float", -3.25)], [Leaf("a", "float", eager)])
+    assert [m.path for m in off_grid + wrong] == ["a", "a"]
+
+
+def test_a_data_dependent_length_passes_when_each_value_has_a_match_within_rounding():
+    def bf16(*values):
+        return snap(torch.tensor(values, dtype=torch.bfloat16))
+
+    eager = bf16(-1.5, -0.75, 0.0, 0.5, 1.0)
+    split = bf16(-1.5, -0.75, -0.74609375, 0.0, 0.5, 1.0)
+    assert compare_tensor("out", eager, split, None) is None
+    assert compare_tensor("out", split, eager, snap(eager.tensor.double())) is None
+    for compiled in (bf16(-1.5, -0.75, 0.0, 0.25, 0.5, 1.0), bf16(-1.5, -0.75, -0.75, 0.0, 0.5, 1.0)):
+        found = compare_tensor("out", eager, compiled, None)
+        assert found is not None and found.kind == "shape", compiled.tensor
+    square = snap(torch.zeros(2, 2, dtype=torch.bfloat16))
+    found = compare_tensor("out", square, snap(torch.zeros(2, 3, dtype=torch.bfloat16)), None)
+    assert found is not None and found.kind == "shape"
