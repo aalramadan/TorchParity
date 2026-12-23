@@ -1,5 +1,6 @@
 import json
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -146,3 +147,12 @@ def test_localization_keeps_inductor_for_its_variants_and_replaces_it_for_other_
     assert localization_configs("inductor-dynamic")[-1] == "inductor"
     assert localization_configs("openvino")[-1] == "openvino" and "inductor" not in localization_configs("openvino")
     assert localization_configs("onnxruntime")[-1] == "onnxruntime"
+
+
+def test_triage_marks_the_other_device_not_applicable_where_the_configuration_cannot_run(monkeypatch):
+    use_backend(monkeypatch, "sin_wrong")
+    monkeypatch.setitem(CONFIGS, "cuda_wrong", Config("cuda_wrong", backend="sin_wrong", cuda_only=True))
+    pool = InlinePool()
+    report = triage(GRADIENT_SIN, replace(mismatch_target("cuda_wrong"), device="cuda"), pool)
+    assert "cpu" not in pool.devices
+    assert report["other_device"] == {"device": "cpu", "mismatch": None, "status": "not applicable"}
