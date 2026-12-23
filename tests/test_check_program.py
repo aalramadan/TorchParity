@@ -327,8 +327,14 @@ def test_eager_run_notes_random_draws_on_the_gpu():
 
 def test_random_programs_skip_configurations_that_draw_other_numbers():
     verdict = check_program(Program(RANDOM), "cpu", [Config("scaled", backend=scaled_backend)])
-    assert verdict.status == "ok" and verdict.random
+    assert verdict.status == "not-compiled" and verdict.random
     assert verdict.skipped[0]["config"] == "scaled" and "random" in verdict.skipped[0]["reason"]
+
+
+def test_a_check_that_compiles_no_configuration_is_not_compiled():
+    verdict = check_program(Program(RANDOM), "cpu", resolve_configs(["aot_eager"], "cpu"))
+    assert verdict.status == "not-compiled" and verdict.skipped[0]["config"] == "aot_eager"
+    assert check_program(Program(VIEWS), "cpu", []).status == "not-compiled"
 
 
 def test_random_programs_run_inductor_with_the_random_numbers_of_the_uncompiled_run():
@@ -389,6 +395,13 @@ def test_inference_configurations_compile_and_compare_without_grad():
 
 def test_program_that_differs_between_eager_runs_is_nondeterministic():
     assert check_program(Program(CLOCK), "cpu", resolve_configs(["eager"], "cpu")).status == "nondeterministic"
+
+
+def test_compile_errors_stay_in_the_verdict_of_a_nondeterministic_program():
+    configs = [Config("failing", backend=failing_backend), *resolve_configs(["eager"], "cpu")]
+    verdict = check_program(Program(CLOCK), "cpu", configs)
+    assert verdict.status == "error"
+    assert [(f["config"], f["kind"]) for f in verdict.findings] == [("failing", "error")]
 
 
 def test_compile_failure_gives_the_error_status():
@@ -492,7 +505,7 @@ def scenario(f, T):
 
 def test_inference_configuration_that_eager_cannot_run_without_grad_is_reported_as_skipped():
     verdict = check_program(Program(SCENARIO_BACKWARD), "cpu", [Config("inference", backend="eager", inference=True)])
-    assert verdict.status == "ok"
+    assert verdict.status == "not-compiled"
     skipped = verdict.to_dict()["skipped"]
     assert skipped[0]["config"] == "inference" and "grad" in skipped[0]["reason"]
 
@@ -653,6 +666,7 @@ def test_another_exception_of_the_compiled_run_is_flagged():
     assert verdict.status == "mismatch"
     mismatch = verdict.findings[0]["mismatches"][0]
     assert mismatch["kind"] == "exception" and "TypeError" in mismatch["detail"]
+    assert mismatch["count"] is None and mismatch["allowed"] is None
 
 
 EAGER_ONLY_RAISE = """
@@ -719,7 +733,7 @@ def test_compiled_autograd_configuration_compiles_the_backward_pass():
 def test_fullgraph_configuration_skips_a_program_with_a_graph_break():
     assert check_program(Program(GRAPH_BREAK), "cpu", [Config("plain", backend="eager")]).status == "ok"
     verdict = check_program(Program(GRAPH_BREAK), "cpu", [Config("whole", backend="eager", fullgraph=True)])
-    assert verdict.status == "ok" and not verdict.findings
+    assert verdict.status == "not-compiled" and not verdict.findings
     assert [s["config"] for s in verdict.skipped] == ["whole"]
 
 

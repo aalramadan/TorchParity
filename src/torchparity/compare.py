@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 
 import torch
@@ -6,8 +7,10 @@ from torchparity.tensor_inputs import TensorSnapshot
 from torchparity.value_paths import Leaf, normalize_repr
 
 ULPS = 12.0
+SCALE_ULPS = 4.0
 SPREAD = 3.0
 NOISE = 6.0
+NOISE_QUANTILE = 0.9
 FLOOR = 1.0
 FAR_STEPS = 64.0
 FAR_SHARE = 1e-2
@@ -22,24 +25,72 @@ TOLERANCE = {
 GROSS = {torch.float16: 5e-2, torch.bfloat16: 5e-2}
 GROSS_DEFAULT = 1e-2
 _REAL = {torch.complex64: torch.float32, torch.complex128: torch.float64}
+_NARROWER = {torch.float64: torch.float32, torch.complex128: torch.complex64}
 
 
 @dataclass
 class Mismatch:
-    """A difference between the eager run and a compiled run at one observed path."""
+    """A difference between the eager run and a compiled run at one observed path.
+
+    A difference of values also names how many elements differ, out of how many, and the worst one with its
+    uncompiled, compiled, and float64 values, its error, and its allowance.
+    """
 
     path: str
     kind: str
     severity: str
     detail: str
     dtype: str = ""
+    count: int | None = None
+    total: int | None = None
+    index: list[int] | None = None
+    uncompiled: int | float | None = None
+    compiled: int | float | None = None
+    float64: int | float | None = None
+    error: float | None = None
+    allowed: float | None = None
 
     def to_dict(self) -> dict:
-        """Return the mismatch as a plain dictionary, with the dtype of a tensor leaf."""
-        found = {"path": self.path, "kind": self.kind, "severity": self.severity, "detail": self.detail}
-        if self.dtype:
-            found["dtype"] = self.dtype
-        return found
+        """Return the mismatch as a plain dictionary that strict JSON holds, null where a field has no number."""
+        return {
+            "path": self.path,
+            "kind": self.kind,
+            "severity": self.severity,
+            "detail": self.detail,
+            "dtype": self.dtype or None,
+            "count": self.count,
+            "total": self.total,
+            "index": self.index,
+            "uncompiled": _number(self.uncompiled),
+            "compiled": _number(self.compiled),
+            "float64": _number(self.float64),
+            "error": _number(self.error),
+            "allowed": _number(self.allowed),
+        }
+
+
+def _number(value) -> int | float | None:
+    """Return a value as a JSON number, or None for a missing, infinite, or NaN value."""
+    if value is None or isinstance(value, int):
+        return int(value) if isinstance(value, bool) else value
+    return value if math.isfinite(value) else None
+
+
+def _element(e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None, index: tuple[int, ...], count: int) -> dict:
+    """Return the fields of a Mismatch that name the element at an index and how many elements differ."""
+    return {
+        "count": count,
+        "total": e.numel(),
+        "index": list(index),
+        "uncompiled": _item(e[index]),
+        "compiled": _item(c[index]),
+        "float64": _item(r[index]) if r is not None else None,
+    }
+
+
+def _item(value: torch.Tensor) -> int | float:
+    item = value.item()
+    return int(item) if isinstance(item, bool) else item
 
 
 def compare_runs(
@@ -88,7 +139,9 @@ def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None, values: bool = True) -> Misma
     if e.kind != c.kind:
         if _zero_grad_for_none(e, c):
             return None
-        return Mismatch(e.path, "type", "gross", f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}")
+        return _number_and_tensor(e, c) or Mismatch(
+            e.path, "type", "gross", f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}"
+        )
     if e.kind == "tensor":
         ref = r.value if r is not None and r.kind == "tensor" else None
         found = compare_tensor(e.path, e.value, c.value, ref, values)
@@ -118,20 +171,74 @@ def _compare_number(e: Leaf, c: Leaf, r: Leaf | None) -> Mismatch | None:
     reference = r if r is not None and r.kind == e.kind else None
     et, ct = _number_tensor(e.value), _number_tensor(c.value)
     rt = _number_tensor(reference.value) if reference is not None else None
-    if _nonfinite_difference(et, ct, rt) is not None:
-        return Mismatch(e.path, "python", "gross", f"uncompiled {e.value!r}, compiled {c.value!r}")
-    finite = _finite(et, ct, rt)
-    beyond = _beyond_rounding(torch.float64, et[finite], ct[finite], rt[finite] if rt is not None else None)
     detail = f"uncompiled {e.value!r}, compiled {c.value!r}"
+    # A complex number is judged as its real and imaginary parts, which its index names.
+    parts = list(range(et.numel())) if e.kind == "complex" else None
+    bad = _nonfinite_difference(et, ct, rt)
+    if bad is not None:
+        part = _first_index(bad)[0]
+        return Mismatch(e.path, "python", "gross", detail, **_number_element(et, ct, rt, parts, part, bad))
+    finite = _finite(et, ct, rt)
+    dtype = _judged_dtype(torch.float64, et, ct)
+    beyond = _beyond_rounding(dtype, et[finite], ct[finite], rt[finite] if rt is not None else None)
     if beyond is not None:
-        _, worst, error, allowed, severity = beyond
+        elements, worst, error, allowed, severity = beyond
         detail += f"; error {error:.3g}, allowed {allowed:.3g}"
         if reference is not None:
             detail += f", float64 {reference.value!r}"
-        return Mismatch(e.path, "python", severity, detail)
-    if _signed_zeros(et[finite], ct[finite], rt[finite] if rt is not None else None).any():
-        return Mismatch(e.path, "signed-zero", "precision", detail)
+        part = int(finite.nonzero()[worst, 0])
+        fields = _number_element(et, ct, rt, parts, part, elements)
+        return Mismatch(e.path, "python", severity, detail, error=error, allowed=allowed, **fields)
+    signs = _signed_zeros(et[finite], ct[finite], rt[finite] if rt is not None else None)
+    if signs.any():
+        part = int(finite.nonzero()[int(signs.nonzero()[0, 0]), 0])
+        return Mismatch(e.path, "signed-zero", "precision", detail, **_number_element(et, ct, rt, parts, part, signs))
     return None
+
+
+def _number_element(
+    e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None, parts: list[int] | None, part: int, bad: torch.Tensor
+) -> dict:
+    """Return the fields of a Mismatch for a Python number, whose index names the part of a complex one."""
+    fields = _element(e, c, r, (part,), int(bad.sum()))
+    fields["index"] = [part] if parts is not None else []
+    return fields
+
+
+def _number_and_tensor(e: Leaf, c: Leaf) -> Mismatch | None:
+    """Return a value difference where a one-element tensor stands for a Python number of another value.
+
+    A tensor that holds the same value is left to the type difference.
+    """
+    number, tensor = (e, c) if c.kind == "tensor" else (c, e)
+    if tensor.kind != "tensor" or number.kind not in ("exact", "float") or type(number.value) not in (bool, int, float):
+        return None
+    t = tensor.value.tensor
+    if t.numel() != 1 or t.is_complex():
+        return None
+    held = _item(t)
+    error, allowed = _number_gap(number.value, held, t.dtype)
+    if error <= allowed:
+        return None
+    detail = f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}"
+    detail += f" holding {held!r}" if tensor is c else f"; uncompiled holds {held!r}"
+    values = (number.value, held) if number is e else (held, number.value)
+    fields = {"count": 1, "total": 1, "index": [], "uncompiled": values[0], "compiled": values[1]}
+    dtype = str(t.dtype).removeprefix("torch.")
+    return Mismatch(e.path, "value", "gross", detail, dtype, error=error, allowed=allowed, **fields)
+
+
+def _number_gap(value: bool | int | float, held: int | float, dtype: torch.dtype) -> tuple[float, float]:
+    """Return the gap between a Python number and the value of a tensor, and the gap that rounding allows."""
+    if not (isinstance(value, float) or isinstance(held, float)):
+        return float(abs(value - held)), 0.0
+    a, b = float(value), float(held)
+    if a == b or (math.isnan(a) and math.isnan(b)):
+        return 0.0, 0.0
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return math.inf, 0.0
+    eps = torch.finfo(dtype if dtype.is_floating_point else torch.float64).eps
+    return abs(a - b), ULPS * eps * max(abs(a), abs(b))
 
 
 def _number_tensor(value: float | complex) -> torch.Tensor:
@@ -155,7 +262,9 @@ def compare_tensor(
     if et.dtype != ct.dtype:
         return Mismatch(path, "dtype", "gross", f"uncompiled {et.dtype}, compiled {ct.dtype}")
     if et.shape != ct.shape:
-        return Mismatch(path, "shape", "gross", f"uncompiled {tuple(et.shape)}, compiled {tuple(ct.shape)}")
+        if not _same_values_within_rounding(et, ct):
+            return Mismatch(path, "shape", "gross", f"uncompiled {tuple(et.shape)}, compiled {tuple(ct.shape)}")
+        values = False
     if e.device != c.device:
         return Mismatch(path, "device", "gross", f"uncompiled on {e.device}, compiled on {c.device}")
     if e.type_name != c.type_name:
@@ -177,23 +286,75 @@ def compare_tensor(
     if et.is_complex():
         et, ct = torch.view_as_real(et), torch.view_as_real(ct)
         rt = torch.view_as_real(rt) if rt is not None else None
-    return _compare_float(path, e.tensor.dtype, et.double(), ct.double(), rt.double() if rt is not None else None)
+    et, ct = et.double(), ct.double()
+    dtype = _judged_dtype(e.tensor.dtype, et, ct)
+    return _compare_float(path, dtype, et, ct, rt.double() if rt is not None else None)
+
+
+def _judged_dtype(dtype: torch.dtype, e: torch.Tensor, c: torch.Tensor) -> torch.dtype:
+    """Return float32 for float64 values that all lie on the float32 grid, as .item() of a float32 tensor gives.
+
+    Values that all lie on the bfloat16 grid as well, such as 0.5 or a power of two, keep the float64 rule.
+    """
+    narrower = _NARROWER.get(dtype)
+    if narrower is None:
+        return dtype
+    values = torch.cat((e.reshape(-1), c.reshape(-1)))
+    values = values[torch.isfinite(values)]
+    on_float32 = bool((values.float().double() == values).all())
+    short = bool((values.bfloat16().double() == values).all())
+    return narrower if on_float32 and not short else dtype
+
+
+def _same_values_within_rounding(e: torch.Tensor, c: torch.Tensor) -> bool:
+    """Return whether 1-D floating tensors of two lengths hold the same values within rounding.
+
+    The output of unique, for one, gains or loses an element where values round apart or together.
+    """
+    if e.dim() != 1 or c.dim() != 1 or not e.is_floating_point():
+        return False
+    eps = torch.finfo(e.dtype).eps
+    e, c = e.double(), c.double()
+    if _nonfinite_classes(e).unique().tolist() != _nonfinite_classes(c).unique().tolist():
+        return False
+    e, c = e[torch.isfinite(e)], c[torch.isfinite(c)]
+    if not (e.numel() and c.numel()):
+        return e.numel() == c.numel()
+    # Repeated values that only one run has are no rounding effect, as when unique keeps a duplicate.
+    if e.numel() - e.unique().numel() != c.numel() - c.unique().numel():
+        return False
+    return _matched(e, c, eps) and _matched(c, e, eps)
+
+
+def _matched(values: torch.Tensor, others: torch.Tensor, eps: float) -> bool:
+    """Return whether each value lies within the rounding allowance of the nearest of the others."""
+    others = others.sort().values
+    above = torch.searchsorted(others, values).clamp(max=others.numel() - 1)
+    below = (above - 1).clamp(min=0)
+    nearest = torch.minimum((others[above] - values).abs(), (others[below] - values).abs())
+    allowed = ULPS * eps * (values.abs() + nearest) + SCALE_ULPS * eps * _scale(values)
+    return bool((nearest <= allowed).all())
 
 
 def _compare_exact(path: str, et: torch.Tensor, ct: torch.Tensor, rt: torch.Tensor | None) -> Mismatch | None:
     differ = et != ct
     if not differ.any():
         return None
-    bad = differ & (rt == et) if rt is not None and rt.dtype == et.dtype else differ
+    reference = rt if rt is not None and rt.dtype == et.dtype else None
+    bad = differ & (reference == et) if reference is not None else differ
     if not bad.any():
         return None
     index = _first_index(bad)
+    fields = _element(et, ct, reference, index, int(bad.sum()))
     return Mismatch(
         path,
         "value",
         "gross",
         f"{int(bad.sum())} of {et.numel()} elements differ; at {index} uncompiled {et[index].item()}, "
         f"compiled {ct[index].item()}",
+        error=float(abs(fields["compiled"] - fields["uncompiled"])),
+        allowed=0.0,
+        **fields,
     )
 
 
@@ -229,8 +390,9 @@ def _beyond_rounding(
         return None
     worst = int(torch.argmax(torch.where(beyond, error / allowed.clamp_min(1e-300), -1.0)))
     target = r if r is not None else e
-    relative = (error / (target.abs() + _rms(target)).clamp_min(1e-300))[beyond]
-    severity = "gross" if float(relative.max()) > GROSS.get(dtype, GROSS_DEFAULT) else "precision"
+    share = GROSS.get(dtype, GROSS_DEFAULT)
+    gross = error > share * target.abs() + share * _scale(target)
+    severity = "gross" if bool((gross & beyond).any()) else "precision"
     return beyond, worst, float(error[worst]), float(allowed[worst]), severity
 
 
@@ -246,6 +408,7 @@ def _compare_float(
             "gross",
             f"{int(bad.sum())} of {e.numel()} elements differ in NaN or infinity; at {index} "
             f"uncompiled {e[index].item()}, compiled {c[index].item()}",
+            **_element(e, c, r, index, int(bad.sum())),
         )
     finite = _finite(e, c, r)
     if not finite.any():
@@ -263,7 +426,7 @@ def _compare_float(
             f"{int(signs.sum())} of {e.numel()} zeros differ in sign; at {index} uncompiled {e[index].item()}, "
             f"compiled {c[index].item()}"
         )
-        return Mismatch(path, "signed-zero", "precision", detail)
+        return Mismatch(path, "signed-zero", "precision", detail, **_element(e, c, r, index, int(signs.sum())))
     elements, worst, error, allowed, severity = beyond
     index = tuple(int(i) for i in places[worst])
     detail = (
@@ -276,24 +439,40 @@ def _compare_float(
     detail += f"; error {error:.3g}, allowed {allowed:.3g}"
     if r is None:
         detail += "; no float64 reference"
-    return Mismatch(path, "value", severity, detail)
+    fields = _element(e, c, r, index, int(elements.sum()))
+    return Mismatch(path, "value", severity, detail, error=error, allowed=allowed, **fields)
 
 
 def _error_and_allowance(
     dtype: torch.dtype, e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return the error of each compiled element and the error that rounding allows there."""
+    """Return the error of each compiled element and the error that rounding allows there.
+
+    The allowance adds steps of the dtype at the element to fewer steps at the median magnitude of the tensor.
+    Each product is formed before the sum, therefore values near the largest float keep a finite allowance.
+    """
     eps = torch.finfo(_REAL.get(dtype, dtype)).eps
     direct_error = (c - e).abs()
-    direct_allowed = ULPS * eps * (torch.maximum(e.abs(), c.abs()) + _rms(e) + FLOOR)
+    direct_allowed = ULPS * eps * torch.maximum(e.abs(), c.abs()) + SCALE_ULPS * eps * _scale(e)
     if r is None:
         return direct_error, direct_allowed
     eager_error = (e - r).abs()
     error = (c - r).abs()
-    far = eager_error > max(FAR_STEPS * eps, FAR_SHARE) * (r.abs() + _rms(r))
-    # A tensor of zeros gives no scale, so the floor of the direct comparison applies there.
-    allowed = SPREAD * eager_error + NOISE * _rms(eager_error[~far]) + ULPS * eps * (r.abs() + (_rms(r) or FLOOR))
-    return torch.where(far, torch.minimum(direct_error, error), error), torch.where(far, direct_allowed, allowed)
+    scale = _scale(r)
+    share = max(FAR_STEPS * eps, FAR_SHARE)
+    far = eager_error > share * r.abs() + share * scale
+    allowed = (
+        SPREAD * eager_error
+        + NOISE * _upper_quantile(eager_error[~far])
+        + ULPS * eps * r.abs()
+        + SCALE_ULPS * eps * scale
+    )
+    # Where float64 lies far from the uncompiled run, which rounding amplified or another path of float64 gives,
+    # a compiled value passes that is no farther from it, or near the uncompiled value on a unit floor.
+    far_error = torch.minimum(direct_error, error)
+    floored = direct_allowed + ULPS * eps * FLOOR
+    far_allowed = torch.where(error <= eager_error, torch.maximum(floored, far_error), floored)
+    return torch.where(far, far_error, error), torch.where(far, far_allowed, allowed)
 
 
 def _signed_zeros(e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None) -> torch.Tensor:
@@ -303,8 +482,17 @@ def _signed_zeros(e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None) -> t
     return differ
 
 
-def _rms(t: torch.Tensor) -> float:
-    return float(t.square().mean().sqrt()) if t.numel() else 0.0
+def _scale(t: torch.Tensor) -> float:
+    """Return the median magnitude of the nonzero elements, which one outlier cannot move, or FLOOR without any."""
+    magnitudes = t.abs()[t != 0]
+    return float(magnitudes.median()) if magnitudes.numel() else FLOOR
+
+
+def _upper_quantile(t: torch.Tensor) -> float:
+    """Return the value below which NOISE_QUANTILE of the elements lie, or 0 for an empty tensor."""
+    if not t.numel():
+        return 0.0
+    return float(t.reshape(-1).kthvalue(int(NOISE_QUANTILE * (t.numel() - 1)) + 1).values)
 
 
 def _first_index(mask: torch.Tensor) -> tuple[int, ...]:

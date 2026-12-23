@@ -9,7 +9,7 @@ import torch
 from torch._dynamo.exc import TorchDynamoException
 from torch._dynamo.utils import counters
 
-from torchparity.compare import compare_runs
+from torchparity.compare import Mismatch, compare_runs
 from torchparity.compile_configs import Config
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
@@ -327,17 +327,19 @@ def check_program(
                 }
             )
     # Only a difference needs the repeat that tells a nondeterministic program from a compiled one.
-    if findings and repeat_eager:
+    if any(f["kind"] == "mismatch" for f in findings) and repeat_eager:
         stage("uncompiled")
         again = run_program(program, device, seed=seed)
         if again.leaves is None or compare_runs(eager.leaves, again.leaves, None):
-            return Verdict("nondeterministic", device, seconds=time.perf_counter() - start)
+            findings = [f for f in findings if f["kind"] == "error"]
+            if not findings:
+                return Verdict("nondeterministic", device, seconds=time.perf_counter() - start)
     status = "ok"
     if any(f["kind"] == "mismatch" for f in findings):
         status = "mismatch"
     elif findings:
         status = "error"
-    elif compiled_parts and not any(parts["graphs"] for parts in compiled_parts.values()):
+    elif not any(parts["graphs"] for parts in compiled_parts.values()):
         status = "not-compiled"
     return Verdict(
         status,
@@ -385,19 +387,13 @@ def _check_raising(
             kind, detail = "exception", f"the compiled run raised {compiled.error}"
         else:
             continue
+        mismatch = Mismatch("", kind, "gross", f"the uncompiled run raised {eager.error}; {detail}")
         findings.append(
             {
                 "config": config.name,
                 "kind": "accepts-invalid" if kind == "accepts-invalid" else "mismatch",
                 "severity": "gross",
-                "mismatches": [
-                    {
-                        "path": "",
-                        "kind": kind,
-                        "severity": "gross",
-                        "detail": f"the uncompiled run raised {eager.error}; {detail}",
-                    }
-                ],
+                "mismatches": [mismatch.to_dict()],
             }
         )
     status = "mismatch" if findings else "invalid"

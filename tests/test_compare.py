@@ -1,6 +1,10 @@
+import ast
 import enum
+import json
 import math
+from pathlib import Path
 
+import pytest
 import torch
 
 from torchparity.compare import compare_runs, compare_tensor
@@ -278,7 +282,7 @@ def test_an_element_where_float64_took_another_path_falls_back_to_the_direct_com
     agreeing = eager.clone()
     agreeing[0] = steps_up(agreeing[0], 2)
     wrong = eager.clone()
-    wrong[0] = 4.0
+    wrong[0] = 8.0
     assert compare_tensor("out", snap(eager), snap(agreeing), snap(reference)) is None
     assert compare_tensor("out", snap(eager), snap(wrong), snap(reference)) is not None
 
@@ -307,3 +311,209 @@ def test_strings_that_differ_in_memory_addresses_only_are_equal():
     assert not compare_runs(flatten([uncompiled]), flatten([dots]), None)
     assert compare_runs(flatten([uncompiled + "a"]), flatten([compiled + "b"]), None)
     assert compare_runs(flatten(["Point(x=3)"]), flatten(["<str object at 0x7047e1848670>"]), None)
+
+
+def test_one_large_element_does_not_hide_negated_values_in_16_bit_tensors():
+    for dtype in (torch.float16, torch.bfloat16):
+        eager = torch.randn(64, generator=torch.Generator().manual_seed(0)).to(dtype)
+        eager[0] = 1e4
+        compiled = -eager
+        compiled[0] = eager[0]
+        for reference in (snap(eager.double()), None):
+            found = compare_tensor("out", snap(eager), snap(compiled), reference)
+            assert found is not None and found.severity == "gross", (dtype, reference is None)
+
+
+def test_a_small_element_wrong_by_a_tenth_is_flagged_beside_larger_ones():
+    generator = torch.Generator().manual_seed(0)
+    spread = torch.randn(4096, generator=generator, dtype=torch.float64).mul(1.5).exp()
+    heavy = (torch.randn(4096, generator=generator, dtype=torch.float64) * spread).half()
+    normal = (torch.randn(64, generator=generator) * 1.5).bfloat16()
+    for eager, index, wrong in ((heavy, 100, 0.165), (normal, 5, -0.05)):
+        eager[index] = 0.15 if eager is heavy else 0.05
+        compiled = eager.clone()
+        compiled[index] = wrong
+        found = compare_tensor("out", snap(eager), snap(compiled), snap(eager.double()))
+        assert found is not None and found.detail.startswith(f"1 of {eager.numel()} "), eager.dtype
+
+
+def test_without_float64_negated_or_zeroed_small_outputs_are_flagged():
+    small = torch.full((8,), 0.02, dtype=torch.bfloat16)
+    tiny = torch.full((8,), 1e-6)
+    for eager, compiled in ((small, -small), (small, torch.zeros_like(small)), (tiny, torch.zeros_like(tiny))):
+        found = compare_tensor("out", snap(eager), snap(compiled), None)
+        assert found is not None and found.kind == "value", (eager.dtype, compiled[0].item())
+
+
+def test_float64_values_near_the_largest_float_keep_a_finite_allowance():
+    eager = torch.tensor([5e307, 1.0, 2.0, 3.0], dtype=torch.float64)
+    compiled = torch.tensor([5e307, 1.0, -2.0, 0.0], dtype=torch.float64)
+    for reference in (snap(eager.clone()), None):
+        found = compare_tensor("out", snap(eager), snap(compiled), reference)
+        assert found is not None and found.detail.startswith("2 of 4 "), reference is None
+    largest = torch.tensor([torch.finfo(torch.float64).max, -1e300, 1.0], dtype=torch.float64)
+    below = torch.nextafter(torch.nextafter(largest, torch.zeros_like(largest)), torch.zeros_like(largest))
+    assert compare_tensor("out", snap(largest), snap(below), snap(largest.clone())) is None
+    assert compare_tensor("out", snap(largest), snap(below), None) is None
+
+
+def test_a_far_element_passes_when_compiled_is_no_farther_from_float64_than_uncompiled():
+    reference = torch.tensor([-0.478, 0.5, -0.25, 0.75], dtype=torch.float64)
+    eager = reference.bfloat16()
+    eager[0] = 0.367
+    closer, farther = eager.clone(), eager.clone()
+    closer[0] = -0.124
+    farther[0] = 1.0
+    assert compare_tensor("out", snap(eager), snap(closer), snap(reference)) is None
+    assert compare_tensor("out", snap(eager), snap(farther), snap(reference)) is not None
+
+
+def test_a_far_element_near_the_uncompiled_value_passes_on_the_unit_floor():
+    # cos of a bfloat16 matmul times 50, where both runs land far from float64.
+    reference = torch.tensor([-0.275105317, 0.5, -0.25, 0.75], dtype=torch.float64)
+    eager = reference.bfloat16()
+    eager[0] = 0.8046875
+    near, gross = eager.clone(), eager.clone()
+    near[0] = 0.92578125
+    gross[0] = 2.0
+    assert compare_tensor("out", snap(eager), snap(near), snap(reference)) is None
+    assert compare_tensor("out", snap(eager), snap(gross), snap(reference)) is not None
+
+
+FIELDS = ("path", "kind", "severity", "detail", "dtype", "count", "total", "index")
+FIELDS += ("uncompiled", "compiled", "float64", "error", "allowed")
+
+
+def test_a_value_mismatch_keeps_its_worst_element_as_fields():
+    reference = torch.tensor([[1.0, 2.0], [3.0, 4.0]], dtype=torch.float64)
+    eager = reference.float()
+    compiled = eager.clone()
+    compiled[0, 1] = 2.5
+    compiled[1, 0] = 9.0
+    found = compare_tensor("out", snap(eager), snap(compiled), snap(reference))
+    assert found is not None
+    fields = found.to_dict()
+    assert tuple(fields) == FIELDS
+    assert (fields["count"], fields["total"], fields["index"]) == (2, 4, [1, 0])
+    assert (fields["uncompiled"], fields["compiled"], fields["float64"], fields["error"]) == (3.0, 9.0, 3.0, 6.0)
+    assert 0 < fields["allowed"] < 1e-5
+
+
+def test_a_python_float_mismatch_keeps_its_values_as_fields():
+    found = compare_runs([Leaf("a", "float", 1.0)], [Leaf("a", "float", 1.5)], [Leaf("a", "float", 1.0)])
+    fields = found[0].to_dict()
+    assert (fields["count"], fields["total"], fields["index"]) == (1, 1, [])
+    assert (fields["uncompiled"], fields["compiled"], fields["float64"], fields["error"]) == (1.0, 1.5, 1.0, 0.5)
+
+
+def test_fields_without_a_finite_number_are_null_and_strict_json():
+    eager = torch.ones(3)
+    compiled = eager.clone()
+    compiled[2] = math.nan
+    nonfinite = compare_tensor("out", snap(eager), snap(compiled), snap(eager.double()))
+    shape = compare_tensor("out", snap(eager), snap(eager[:2]), None)
+    assert nonfinite is not None and shape is not None
+    assert nonfinite.to_dict()["index"] == [2] and nonfinite.to_dict()["compiled"] is None
+    assert all(shape.to_dict()[name] is None for name in FIELDS[5:])
+    for found in (nonfinite, shape):
+        assert tuple(found.to_dict()) == FIELDS
+        json.dumps(found.to_dict(), allow_nan=False)
+
+
+def test_an_integer_mismatch_keeps_its_first_element_as_fields():
+    found = compare_tensor("out", snap(torch.tensor([0, 1, 2])), snap(torch.tensor([0, 5, 2])), None)
+    assert found is not None
+    fields = found.to_dict()
+    assert [fields[name] for name in ("count", "total", "index", "uncompiled", "compiled")] == [1, 3, [1], 1, 5]
+
+
+def test_float64_values_on_the_float32_grid_are_judged_at_the_tolerance_of_float32():
+    # x.sum().item() of a float32 tensor, summed in another order by Inductor.
+    eager, compiled = -3.141735553741455, -3.141735792160034
+    assert compare_runs([Leaf("a", "float", eager)], [Leaf("a", "float", compiled)], [Leaf("a", "float", eager)]) == []
+    assert compare_runs([Leaf("a", "float", eager)], [Leaf("a", "float", compiled)], None) == []
+    tensor = torch.tensor([eager + 1, 0.5], dtype=torch.float64)
+    summed = torch.tensor([compiled + 1, 0.5], dtype=torch.float64)
+    assert compare_tensor("out", snap(tensor), snap(summed), snap(tensor.clone())) is None
+    off_grid = compare_runs([Leaf("a", "float", 1 / 3)], [Leaf("a", "float", 1 / 3 + 2.4e-7)], None)
+    wrong = compare_runs([Leaf("a", "float", eager)], [Leaf("a", "float", -3.25)], [Leaf("a", "float", eager)])
+    assert [m.path for m in off_grid + wrong] == ["a", "a"]
+
+
+def test_a_python_number_that_becomes_a_tensor_of_another_value_is_a_value_difference():
+    cut = compare_runs([Leaf("a", "exact", 4294967298)], [Leaf("a", "tensor", snap(torch.tensor([2])))], None)
+    assert [(m.kind, m.severity, m.compiled) for m in cut] == [("value", "gross", 2)]
+    assert "holding 2" in cut[0].detail
+    pairs = [(2, torch.tensor(2)), (0.1, torch.tensor(0.1)), (4, torch.tensor(4.0)), (True, torch.tensor(True))]
+    for number, tensor in pairs:
+        kind = "float" if isinstance(number, float) else "exact"
+        found = compare_runs([Leaf("a", kind, number)], [Leaf("a", "tensor", snap(tensor))], None)
+        assert [m.kind for m in found] == ["type"], number
+    back = compare_runs([Leaf("a", "tensor", snap(torch.tensor(3.0)))], [Leaf("a", "float", 2.5)], None)
+    assert [m.kind for m in back] == ["value"]
+
+
+def test_a_data_dependent_length_passes_when_each_value_has_a_match_within_rounding():
+    def bf16(*values):
+        return snap(torch.tensor(values, dtype=torch.bfloat16))
+
+    eager = bf16(-1.5, -0.75, 0.0, 0.5, 1.0)
+    split = bf16(-1.5, -0.75, -0.74609375, 0.0, 0.5, 1.0)
+    assert compare_tensor("out", eager, split, None) is None
+    assert compare_tensor("out", split, eager, snap(eager.tensor.double())) is None
+    for compiled in (bf16(-1.5, -0.75, 0.0, 0.25, 0.5, 1.0), bf16(-1.5, -0.75, -0.75, 0.0, 0.5, 1.0)):
+        found = compare_tensor("out", eager, compiled, None)
+        assert found is not None and found.kind == "shape", compiled.tensor
+    square = snap(torch.zeros(2, 2, dtype=torch.bfloat16))
+    found = compare_tensor("out", square, snap(torch.zeros(2, 3, dtype=torch.bfloat16)), None)
+    assert found is not None and found.kind == "shape"
+
+
+# Each case holds the leaves of an uncompiled, a compiled, and a float64 run, the verdict that the rule gives
+# (expected), and the right one (truth), which differ in the known limits of the rule.
+CASES = json.loads((Path(__file__).parent / "data" / "judgment_cases.json").read_text())
+
+
+def case_number(value):
+    return float(value) if isinstance(value, str) else value
+
+
+def case_leaf(encoded: list) -> Leaf:
+    path, kind, value = encoded
+    if kind == "tensor":
+        dtype = getattr(torch, value["dtype"])
+        numbers = [case_number(v) for v in value["values"]]
+        if dtype.is_complex:
+            real = torch.tensor(numbers, dtype=torch.float64).reshape(*value["shape"], 2)
+            t = torch.view_as_complex(real).to(dtype)
+        elif dtype.is_floating_point:
+            t = torch.tensor(numbers, dtype=torch.float64).reshape(value["shape"]).to(dtype)
+        else:
+            t = torch.tensor(numbers, dtype=dtype).reshape(value["shape"])
+        return Leaf(path, kind, TensorSnapshot(t, value["requires_grad"], value["type"], value["device"]))
+    if kind == "float":
+        return Leaf(path, kind, case_number(value))
+    if kind == "complex":
+        return Leaf(path, kind, complex(*(case_number(v) for v in value)))
+    if kind == "exact":
+        return Leaf(path, kind, ast.literal_eval(value))
+    return Leaf(path, kind, value)
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
+def test_each_labeled_case_gets_its_expected_verdict(case):
+    reference = [case_leaf(leaf) for leaf in case["float64"]] if case["float64"] is not None else None
+    eager = [case_leaf(leaf) for leaf in case["uncompiled"]]
+    found = compare_runs(eager, [case_leaf(leaf) for leaf in case["compiled"]], reference, case["values"])
+    assert ("mismatch" if found else "ok") == case["expected"], [m.detail for m in found]
+
+
+def test_the_labeled_cases_hold_the_known_misses_false_alarms_and_found_bugs():
+    names = {case["name"] for case in CASES}
+    named = {"mb_one_element_fp16", "bfloat16-cos-of-large-arguments", "outlier-hides-negated-bfloat16"}
+    named |= {"float64-sign-flip-beside-5e307", "float32-erf-of-small-arguments", "float64-remainder-near-1e17"}
+    assert named <= names
+    assert sum(name.startswith("found-bug-") for name in names) >= 11
+    assert [case["name"] for case in CASES if case["truth"] != case["expected"]] == [
+        "float32-sum-cancelled-to-rounding-noise"
+    ]
