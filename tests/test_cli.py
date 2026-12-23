@@ -309,9 +309,15 @@ def test_an_interrupted_command_ends_with_a_message_and_no_traceback(tmp_path, m
 def test_bugs_prints_the_state_of_each_bug_on_the_running_build_and_counts_them(monkeypatch, capsys):
     states = {bug.id: "present" for bug in FOUND_BUGS}
     monkeypatch.setattr(cli, "probe_states", lambda python_path="", workers=2: ({"torch": "2.15.0"}, states))
-    assert main(["bugs"]) == 0
+    assert main(["bugs"]) == 1
     out = capsys.readouterr().out
     assert "format-spec" in out and f"{len(FOUND_BUGS)} of {len(FOUND_BUGS)} present on PyTorch 2.15.0" in out
+
+
+def test_bugs_exits_with_0_when_no_bug_is_present_on_the_running_build(monkeypatch):
+    states = {bug.id: "gone" for bug in FOUND_BUGS}
+    monkeypatch.setattr(cli, "probe_states", lambda python_path="", workers=2: ({"torch": "2.17.0"}, states))
+    assert main(["bugs"]) == 0
 
 
 def test_bugs_refuses_a_build_folder_that_does_not_exist(tmp_path, capsys):
@@ -555,3 +561,14 @@ def test_check_prints_a_failure_of_the_machine_on_its_own_line(capsys):
     cli.print_verdict({"status": "environment", "device": "cpu", "seconds": 1.0, "findings": [], "eager_error": error})
     lines = capsys.readouterr().out.splitlines()
     assert lines[1] == f"  {error}" and "raised" not in lines[1]
+
+
+def test_validate_refuses_an_issue_number_without_a_program(capsys):
+    assert "no program for issue 209999" in usage_error(["validate", "--issue", "185382", "--issue", "209999"], capsys)
+
+
+@pytest.mark.parametrize(("flagged", "code"), [(True, 1), (False, 0), (None, 0)])
+def test_validate_exits_with_1_when_it_flags_a_program_of_a_fixed_issue(flagged, code, monkeypatch, capsys):
+    row = {"issue": 185382, "title": "t", "status": "ok", "flagged": flagged}
+    monkeypatch.setattr(cli, "validate", lambda issues=None: {"torch": "2.16.0", "rows": [row]})
+    assert main(["validate", "--issue", "185382"]) == code

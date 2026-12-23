@@ -34,7 +34,7 @@ from torchparity.run_folder import (
     read_json,
     read_results,
 )
-from torchparity.validation import print_validation, validate
+from torchparity.validation import fixed_issue_programs, print_validation, validate
 from torchparity.worker_pool import WorkerPool
 
 EXIT_CODES = {
@@ -74,6 +74,14 @@ REDUCE_EPILOG = """exit codes:
   1    another command writes to the run folder
   2    the command line is wrong
   130  Ctrl+C stopped the command; the same command continues"""
+VALIDATE_EPILOG = """exit codes:
+  0  torchparity flags no program of a fixed issue
+  1  torchparity flags a program of a fixed issue
+  2  the command line is wrong"""
+BUGS_EPILOG = """exit codes:
+  0  the running PyTorch shows none of the bugs found before
+  1  the running PyTorch still shows a bug found before
+  2  the command line is wrong"""
 
 RUN_COMMANDS = ("summary", "reduce", "groups", "triage")
 RUN_HELP = "a run folder with results.jsonl, as fuzz and run write it"
@@ -265,6 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
     val = sub.add_parser(
         "validate",
         help="check the programs of fixed PyTorch issues under the installed PyTorch",
+        epilog=VALIDATE_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     val.add_argument("--issue", type=int, action="append", help="only this issue number; may be given more than once")
@@ -273,6 +282,7 @@ def build_parser() -> argparse.ArgumentParser:
     bugs = sub.add_parser(
         "bugs",
         help="list the bugs found before and whether each PyTorch build still has them",
+        epilog=BUGS_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     bugs.add_argument("--build", action="append", default=[], help=BUILD_HELP)
@@ -382,9 +392,15 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             parser.error(str(exc))
         return print_found_bugs(builds, args.workers)
     if args.command == "validate":
+        known = {facts["issue"] for _, facts in fixed_issue_programs()}
+        unknown = sorted(set(args.issue or ()) - known)
+        if unknown:
+            parser.error(
+                f"no program for issue {', '.join(map(str, unknown))}; known: {', '.join(map(str, sorted(known)))}"
+            )
         result = validate(issues=set(args.issue) if args.issue else None)
         print_validation(result, args.json)
-        return 0
+        return 1 if any(row["flagged"] for row in result["rows"]) else 0
     if args.command == "report":
         return write_finding_report(parser, args)
     if args.command == "triage":
@@ -644,7 +660,7 @@ def print_found_bugs(builds: dict[str, dict], workers: int) -> int:
         for name, column in columns.items()
     ]
     print("; ".join(counts))
-    return 0
+    return 1 if any(state == PRESENT for state in states.values()) else 0
 
 
 def print_summary(run: Path) -> int:
