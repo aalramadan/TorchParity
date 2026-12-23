@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import traceback
 from pathlib import Path
 
 import torch
+import torch._inductor.runtime.cache_dir_utils as inductor_cache
 
 from torchparity.check_program import check_program, default_scenario, run_program, seed_everything
 from torchparity.compile_configs import CONFIGS, Config, resolve_configs
@@ -108,9 +110,7 @@ def _run_child(items: list[dict], python_path: str, timeout: float) -> tuple[lis
             return lines, None
         return lines, died(process.returncode, err.read_text(errors="replace"))
     finally:
-        for path in (jobs, out, err):
-            path.unlink(missing_ok=True)
-        folder.rmdir()
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _wait(process: subprocess.Popen, out: Path, timeout: float) -> bool:
@@ -247,6 +247,9 @@ def check_item(item: dict) -> dict:
 def main(argv: list[str]) -> int:
     """Check the jobs of a JSON file and append one result line per job to the output file."""
     items = json.loads(Path(argv[0]).read_text())
+    # The parent removes the folder of the jobs, also after a crash; Inductor keeps its usual cache.
+    inductor_cache.cache_dir()
+    tempfile.tempdir = str(Path(argv[0]).resolve().parent)
     with Path(argv[1]).open("a") as out:
         out.write(json.dumps(running_build()) + "\n")
         out.flush()

@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 from dataclasses import replace
 
 import torchparity.child_check as child_check
@@ -55,6 +56,15 @@ def test_a_child_killed_by_sigkill_is_reported_as_killed_and_its_item_is_retried
     runs = iter([([{"torch": "x"}], killed), ([{"torch": "x"}, {"status": "ok"}], None)])
     monkeypatch.setattr(child_check, "_run_child", lambda items, path, timeout: next(runs))
     assert check_in_child([{}], "")[1] == [{"status": "ok"}]
+
+
+def test_a_child_that_dies_leaves_no_temporary_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    source = "import os\n\n\ndef fn(x):\n    os.abort()\n\n\ndef inputs(T):\n    return (T.randn(3),)\n"
+    [result] = check_in_child([{"source": source, "device": "cpu", "config": None}])[1]
+    assert result["status"] == "crash"
+    assert [path.name for path in tmp_path.iterdir() if not path.name.startswith("torchinductor_")] == []
 
 
 def test_a_configuration_with_compiled_autograd_reaches_the_child_unchanged():
