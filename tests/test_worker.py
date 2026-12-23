@@ -1,3 +1,8 @@
+import warnings
+
+import torch
+import torch._inductor.config
+
 from torchparity.worker import (
     FIRST_JOB_ALLOWANCE_MB,
     MAX_RESIDENT_MB,
@@ -5,6 +10,8 @@ from torchparity.worker import (
     _cuda_failed,
     _environment_failure,
     memory_limit,
+    restore_torch_settings,
+    torch_settings,
 )
 from torchparity.worker_pool import WorkerPool
 
@@ -71,3 +78,15 @@ def test_the_memory_limit_of_a_worker_leaves_out_what_its_first_job_set_up_up_to
     assert memory_limit(716, 1266) == MAX_RESIDENT_MB + 550
     assert memory_limit(716, 9000) == MAX_RESIDENT_MB + FIRST_JOB_ALLOWANCE_MB
     assert memory_limit(900, 800) == MAX_RESIDENT_MB
+
+
+def test_restoring_the_settings_sets_back_only_what_a_program_changed_without_warnings():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        saved = torch_settings()
+        before = torch._inductor.config.max_autotune
+        torch._inductor.config.max_autotune = not before
+        restore_torch_settings(saved)
+    assert torch._inductor.config.max_autotune == before
+    assert torch_settings() == saved
+    assert [str(w.message) for w in caught] == []

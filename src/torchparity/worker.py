@@ -47,8 +47,8 @@ def torch_settings() -> dict:
         "flush_denormal": float((torch.tensor([1e-40]) * 1.0)[0]) == 0.0,
         "anomaly": torch.is_anomaly_enabled(),
         "threads": torch.get_num_threads(),
-        "dynamo": torch._dynamo.config.save_config(),
-        "inductor": torch._inductor.config.save_config(),
+        "dynamo": torch._dynamo.config.get_config_copy(),
+        "inductor": torch._inductor.config.get_config_copy(),
     }
 
 
@@ -64,8 +64,12 @@ def restore_torch_settings(saved: dict) -> None:
     torch.set_flush_denormal(saved["flush_denormal"])
     torch.autograd.set_detect_anomaly(saved["anomaly"])
     torch.set_num_threads(saved["threads"])
-    torch._dynamo.config.load_config(saved["dynamo"])
-    torch._inductor.config.load_config(saved["inductor"])
+    # Setting every key, as load_config does, warns for each deprecated key.
+    for config, values in ((torch._dynamo.config, saved["dynamo"]), (torch._inductor.config, saved["inductor"])):
+        current = config.get_config_copy()
+        for key, value in values.items():
+            if current[key] != value:
+                setattr(config, key, value)
 
 
 def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
