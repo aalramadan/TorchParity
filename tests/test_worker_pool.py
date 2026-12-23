@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -260,6 +261,64 @@ def test_cpu_jobs_run_with_the_gpu_hidden_and_the_cache_of_the_pool(tmp_path):
     pool = WorkerPool(1, tmp_path, timeout=120)
     try:
         assert run(pool, [CPU_ENVIRONMENT.replace("{folder!r}", repr(str(tmp_path)))]) == ["ok"]
+    finally:
+        pool.close()
+
+
+JAX_ENVIRONMENT = """import os
+import torch
+
+def fn(x):
+    return x + 1
+
+def inputs(T):
+    assert os.environ["JAX_PLATFORMS"] == {platforms!r}
+    return T.randn(3)
+"""
+
+
+def test_only_the_worker_of_a_tpu_job_lets_jax_open_the_tpu(tmp_path):
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    sources = {
+        "cpu": JAX_ENVIRONMENT.replace("{platforms!r}", "'cpu'"),
+        "tpu": JAX_ENVIRONMENT.replace("{platforms!r}", "'tpu,cpu'"),
+    }
+    results = []
+    jobs = [{"id": i, "source": s, "device": d, "configs": ["eager"]} for i, (d, s) in enumerate(sources.items())]
+    try:
+        pool.run(iter(jobs), results.append)
+    finally:
+        pool.close()
+    assert [r["verdict"]["eager_error"] for r in results] == [None, None]
+
+
+def test_workers_started_by_several_threads_leave_the_environment_of_the_caller(monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    entered = threading.Event()
+
+    def start(seconds):
+        with pool_module.device_environment("cpu"):
+            entered.set()
+            time.sleep(seconds)
+
+    first, second = (threading.Thread(target=start, args=(seconds,)) for seconds in (0.2, 0.4))
+    first.start()
+    entered.wait()
+    second.start()
+    first.join()
+    second.join()
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
+
+
+def test_free_tpu_ends_only_the_workers_that_hold_the_tpu(tmp_path):
+    pool = WorkerPool(2, tmp_path, timeout=120)
+    try:
+        pool.workers[1].role = "tpu"
+        before = [w.process.pid for w in pool.workers]
+        pool.free_tpu()
+        after = [w.process.pid for w in pool.workers]
+        assert after[0] == before[0] and after[1] != before[1]
+        assert [w.role for w in pool.workers] == ["cpu", "cpu"]
     finally:
         pool.close()
 

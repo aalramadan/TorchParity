@@ -1,5 +1,6 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from typing import Protocol
 
 from torchparity.child_check import check_in_child, config_fields
 from torchparity.compile_configs import CONFIGS, LOCALIZATION, Config, resolve_configs
@@ -16,6 +17,7 @@ from torchparity.reduce import (
     leaf_type,
     path_section,
 )
+from torchparity.tensor_inputs import tensor_device
 
 COMPONENTS = {
     "eager": "Dynamo",
@@ -23,6 +25,13 @@ COMPONENTS = {
     "aot_eager_decomp_partition": "decompositions",
     "inductor": "Inductor",
 }
+
+
+class TriagePool(CheckPool, Protocol):
+    """The part of a worker pool that triage uses."""
+
+    def free_tpu(self) -> None:
+        """Leave the TPU to another process."""
 
 
 def primary_target(verdict: dict) -> Target | None:
@@ -47,7 +56,7 @@ def primary_target(verdict: dict) -> Target | None:
     )
 
 
-def run_jobs(pool: CheckPool, jobs: list[dict]) -> dict[int, dict]:
+def run_jobs(pool: TriagePool, jobs: list[dict]) -> dict[int, dict]:
     """Run jobs on the pool and return their results by job id."""
     results: dict[int, dict] = {}
     pool.run(iter(jobs), lambda r: results.__setitem__(r["id"], r))
@@ -57,7 +66,7 @@ def run_jobs(pool: CheckPool, jobs: list[dict]) -> dict[int, dict]:
 def triage(
     source: str,
     target: Target,
-    pool: CheckPool,
+    pool: TriagePool,
     other_builds: dict[str, str] | None = None,
     repeats: int = 3,
     devices: tuple[str, ...] | None = None,
@@ -90,19 +99,25 @@ def triage(
     in_child = target.config not in stages and (changed or (base is not None and base.compiled_autograd))
     if not in_child:
         for backend in stages:
-            job([backend], target.device, f"backend:{backend}", inference)
-    other = "cpu" if target.device == "cuda" else "cuda"
+            # Every configuration runs torchax on a TPU; the stages before the compiler run on the tensors of the CPU.
+            device = tensor_device(target.device) if backend in LOCALIZATION else target.device
+            job([backend], device, f"backend:{backend}", inference)
+    other = "cuda" if target.device == "cpu" else "cpu"
     rerun = devices is None or other in devices
     applies = base is None or bool(resolve_configs([target.config], other))
     if rerun and applies:
         job([target.config], other, f"device:{other}")
     tags = {j["id"]: j["tag"] for j in jobs}
-    with ThreadPoolExecutor(1 + len(other_builds or {})) as threads:
-        builds = {
-            name: threads.submit(check_with_build, source, target, path) for name, path in (other_builds or {}).items()
-        }
+    others = other_builds or {}
+    on_tpu = target.device == "tpu"
+    with ThreadPoolExecutor(1 if on_tpu else 1 + len(others)) as threads:
+        builds = {} if on_tpu else submit_builds(threads, source, target, others)
         localized = threads.submit(localize_in_child, source, target, base) if in_child and base else None
         results = run_jobs(pool, jobs)
+        if on_tpu and others:
+            # The child processes of the other builds can open the TPU only after the pool leaves it.
+            pool.free_tpu()
+            builds = submit_builds(threads, source, target, others)
         by_tag = {tags[i]: r for i, r in results.items()}
         backends = (
             {b: keeps_target(by_tag.get(f"backend:{b}", {}), replace(target, config=b)) for b in stages}
@@ -185,6 +200,13 @@ def shows_target(result: dict, target: Target) -> bool:
     if result.get("status") == "crash":
         return target.kind.startswith(CRASH) and result.get("exit") == crash_exit(target.kind)
     return keeps_target({"verdict": result.get("verdict", {})}, target)
+
+
+def submit_builds(
+    threads: ThreadPoolExecutor, source: str, target: Target, builds: dict[str, str]
+) -> dict[str, Future]:
+    """Check a program under each other PyTorch build in the threads and return the pending results by build."""
+    return {name: threads.submit(check_with_build, source, target, path) for name, path in builds.items()}
 
 
 def check_with_build(source: str, target: Target, python_path: str, timeout: float = 900) -> dict:

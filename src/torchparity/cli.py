@@ -41,6 +41,7 @@ from torchparity.preflight import (
     problem_line,
     requested_devices,
     required_pairs,
+    unavailable,
 )
 from torchparity.run_folder import (
     RUN_RECORD,
@@ -388,7 +389,7 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
         if not configs:
             parser.error(f"none of the configurations {', '.join(names)} runs on {args.device}")
         if not DEVICES[args.device]():
-            parser.error(f"--device {args.device} is not available to PyTorch on this machine")
+            parser.error(f"this machine lacks the requested device: {unavailable(args.device)}")
         try:
             lock = lock_run(args.out, "check") if args.out is not None else None
         except RunBusy as exc:
@@ -489,6 +490,8 @@ def checked_devices(parser: argparse.ArgumentParser, text: str, family: str | No
     usable = family_devices(family, devices)
     if not usable:
         parser.error(f"the {family} family runs only on {', '.join(FAMILY_DEVICES[family])}")
+    if "tpu" in usable and len(usable) > 1:
+        parser.error("--devices takes tpu alone, since a check on a TPU also runs the program on the CPU")
     return usable
 
 
@@ -606,7 +609,8 @@ def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         reduce_run(args.out, workers, minutes=args.reduce_minutes)
         complete_reductions(args.out, workers)
         if builds:
-            triage_groups(args.out, workers, builds, devices=devices)
+            # A finding of a TPU is compared with torchax on the CPU.
+            triage_groups(args.out, workers, builds, devices=("cpu", "tpu") if "tpu" in devices else devices)
     new = [g for g in group_findings(args.out) if not g["bug"]]
     if not new:
         print(f"no new group in {args.out}; torchparity groups {args.out} lists the groups of bugs found before")

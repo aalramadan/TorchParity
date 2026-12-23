@@ -6,9 +6,12 @@ from pathlib import Path
 
 import pytest
 import torch
+from simulated_tpu import simulate_tpu
 
-from torchparity import compile_configs
+from torchparity import compile_configs, preflight
+from torchparity.cli import main
 from torchparity.compile_configs import CONFIGS, ON_TPU
+from torchparity.run_folder import read_results
 from torchparity.worker import run_job
 
 torchax_backend = pytest.importorskip("torchparity.torchax_backend", reason="the torchax extra is not installed")
@@ -203,6 +206,19 @@ def test_a_tpu_job_compares_torchax_on_the_device_with_the_uncompiled_run_on_the
 
     assert result["device"] == "tpu" and result["verdict"]["status"] == "ok", result["verdict"]
     assert platforms and set(platforms) == {"tpu"}
+
+
+@needs_libtpu
+def test_a_campaign_on_a_tpu_opens_the_chip_in_one_process_at_a_time(tmp_path, monkeypatch, capsys):
+    simulate_tpu(tmp_path / "tpu", monkeypatch)
+    preflight.tpu_problem.cache_clear()
+    try:
+        assert main(["fuzz", "--out", str(tmp_path / "run"), "--devices", "tpu", "--max-programs", "6"]) == 0
+    finally:
+        preflight.tpu_problem.cache_clear()
+    records = read_results(tmp_path / "run")
+    assert len(records) == 6 and {r["device"] for r in records} == {"tpu"}
+    assert not [r for r in records if r["status"] in ("environment", "error")], capsys.readouterr().out
 
 
 def test_the_entry_point_of_the_package_names_the_backend_of_the_torchax_configurations():

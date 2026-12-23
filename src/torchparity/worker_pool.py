@@ -2,6 +2,7 @@ import multiprocessing
 import os
 import shutil
 import signal
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -10,32 +11,37 @@ from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 
+from torchparity.device_access import jax_platforms
 from torchparity.worker import serve
 
 _context = multiprocessing.get_context("spawn")
+_starting = threading.Lock()
 DEADLINE_GRACE = 60.0
 LOOKAHEAD = 4
 
 
 @contextmanager
-def _gpu_hidden(hidden: bool):
-    """Hide the GPU from a process started in this block, so that a CPU check never touches it."""
-    if not hidden:
-        yield
-        return
-    previous = os.environ.get("CUDA_VISIBLE_DEVICES")
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    try:
-        yield
-    finally:
-        if previous is None:
-            del os.environ["CUDA_VISIBLE_DEVICES"]
-        else:
-            os.environ["CUDA_VISIBLE_DEVICES"] = previous
+def device_environment(device: str):
+    """Give a process started in this block the accelerator of its device alone, so that a CPU check opens none."""
+    changed = {"JAX_PLATFORMS": jax_platforms(device)}
+    if device != "cuda":
+        changed["CUDA_VISIBLE_DEVICES"] = ""
+    # The pools of parallel reductions start workers from several threads, which share the environment.
+    with _starting:
+        previous = {name: os.environ.get(name) for name in changed}
+        os.environ.update(changed)
+        try:
+            yield
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    del os.environ[name]
+                else:
+                    os.environ[name] = value
 
 
 def _role(job: dict) -> str:
-    return "cuda" if job.get("device") == "cuda" else "cpu"
+    return job.get("device", "cpu")
 
 
 class _Worker:
@@ -59,7 +65,7 @@ class _Worker:
             args=(child, str(self.folder), str(self.current), str(self.tmp), str(self.cache)),
             daemon=True,
         )
-        with _gpu_hidden(self.role == "cpu"):
+        with device_environment(self.role):
             self.process.start()
         child.close()
         self.conn = parent
@@ -255,6 +261,14 @@ class WorkerPool:
                 "seconds": job.get("timeout", self.timeout) if status == "timeout" else None,
             }
         )
+
+    def free_tpu(self) -> None:
+        """Replace the workers of the TPU, which serves one process at a time, so that another one can open it."""
+        for worker in self.workers:
+            if worker.role == "tpu":
+                worker.stop()
+                worker.role = "cpu"
+                worker.start()
 
     def close(self) -> None:
         """Stop every worker and remove the Inductor caches."""

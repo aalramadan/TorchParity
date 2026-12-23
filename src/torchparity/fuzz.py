@@ -8,6 +8,7 @@ from pathlib import Path
 
 from torchparity.child_check import build_of
 from torchparity.compile_configs import CONFIGS, resolve_configs
+from torchparity.device_access import usable_workers
 from torchparity.found_bugs import FOUND_BUGS, GONE, TEMPLATES_VARIABLE, probe_states
 from torchparity.preflight import (
     GENERATED,
@@ -272,8 +273,10 @@ def _campaign(
         rechecked=record.get("rechecked", []),
     )
     write_json(out / RUN_RECORD, record)
+    usable = usable_workers(workers, devices)
     print(
-        f"checking {family} programs on {', '.join(devices)} with PyTorch {build.get('torch')} for {minutes:g} minutes",
+        f"checking {family} programs on {', '.join(devices)} with PyTorch {build.get('torch')} for {minutes:g} minutes"
+        + (" with one worker, since a TPU serves one process at a time" if usable < workers else ""),
         flush=True,
     )
     last_report = [started]
@@ -311,7 +314,7 @@ def _campaign(
                 flush=True,
             )
 
-    pool = WorkerPool(workers, out / "workers", timeout, FAMILY_RECYCLE.get(family, 200))
+    pool = WorkerPool(usable, out / "workers", timeout, FAMILY_RECYCLE.get(family, 200))
     taken: list[int] = []
     answered: set[int] = set()
 

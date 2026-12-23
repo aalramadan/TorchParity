@@ -17,6 +17,7 @@ from torchparity.findings import (
     group_findings,
     reduce_plan,
     reduce_run,
+    triage_groups,
 )
 
 SIN = "import torch\n\ndef fn(a0):\n    v0 = a0.sin()\n    return (v0,)\n\ndef inputs(T):\n    return (T.randn(3),)\n"
@@ -298,3 +299,31 @@ def test_reduce_names_the_timeouts_it_leaves_and_the_command_that_rechecks_one(t
     out = capsys.readouterr().out
     assert "1 timeout" in out and folder.name in out
     assert f"torchparity check {folder / 'program.py'} --device cpu --configs inductor --timeout" in out
+
+
+def test_the_findings_of_a_tpu_are_checked_by_one_process_at_a_time(tmp_path, monkeypatch):
+    use_backend(monkeypatch, "sin_wrong")
+    pools = []
+    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: pools.append(args[0]) or SerialInlinePool())
+    for run, device in (("cpu", "cpu"), ("tpu", "tpu")):
+        for name in ("a", "b"):
+            folder = add_finding(tmp_path / run, name, SIN)
+            saved = json.loads((folder / "verdict.json").read_text())
+            (folder / "verdict.json").write_text(json.dumps({**saved, "device": device}))
+    reduce_run(tmp_path / "cpu", workers=4)
+    assert pools == [1, 1]
+    reduce_run(tmp_path / "tpu", workers=4)
+    assert pools == [1, 1, 1]
+    triage_groups(tmp_path / "cpu", 4, {})
+    triage_groups(tmp_path / "tpu", 4, {})
+    assert pools == [1, 1, 1, 4, 1]
+
+
+def test_checks_in_children_put_every_item_of_a_tpu_into_one_child(monkeypatch):
+    chunks = []
+    monkeypatch.setattr(
+        findings, "check_in_child", lambda items, path="": chunks.append(len(items)) or ({}, [{} for _ in items])
+    )
+    findings.checks_in_children([{"device": "cpu"}] * 4, 2)
+    findings.checks_in_children([{"device": "tpu"}] * 4, 2)
+    assert chunks == [2, 2, 4]

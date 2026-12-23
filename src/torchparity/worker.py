@@ -31,6 +31,7 @@ ENVIRONMENT_FAILURES = (
     "busy or unavailable",
     "CUDA_HOME environment variable is not set",
     "Python.h",
+    "The TPU is already in use",
 )
 
 

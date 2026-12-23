@@ -8,6 +8,7 @@ from queue import Queue
 
 from torchparity.child_check import check_in_child
 from torchparity.crash_findings import crash_record, crash_target
+from torchparity.device_access import usable_workers
 from torchparity.finding_causes import cause_key
 from torchparity.found_bugs import matching_bug
 from torchparity.fuzz import FINDING_FOLDERS, counted, timeout_folders, timeout_line
@@ -158,7 +159,7 @@ def reduce_run(
     deadline = None if minutes is None else time.time() + minutes * 60
     stop = threading.Event()
     chosen, skipped = reduce_plan(run, limit, per_group)
-    count = max(1, min(workers, len(chosen)))
+    count = usable_workers(max(1, min(workers, len(chosen))), {target.device for _, target in chosen})
     budget = "every finding" if per_group is None else f"at most {per_group} findings of each group"
     print(f"reducing {counted(len(chosen), 'finding')} with {counted(count, 'worker')}, {budget}", flush=True)
     timeouts = timeout_folders(run)
@@ -314,7 +315,7 @@ def complete_reductions(run: Path, workers: int = 2) -> int:
 
 def checks_in_children(items: list[dict], workers: int, python_path: str = "") -> list[dict]:
     """Check items in up to workers child processes at once and return one result per item, in order."""
-    count = max(1, min(workers, len(items)))
+    count = usable_workers(max(1, min(workers, len(items))), {item["device"] for item in items})
     chunks = [items[i::count] for i in range(count)]
     with ThreadPoolExecutor(count) as threads:
         done = list(threads.map(lambda chunk: check_in_child(chunk, python_path)[1], chunks))
@@ -369,9 +370,10 @@ def triage_groups(
 
     A group triaged before gets only the builds that its saved result lacks.
     """
-    pool = WorkerPool(workers, run / "triage-workers", timeout, recycle=200)
     reports = []
     groups = group_findings(run)
+    checked_on = {verdict_of(run / group["folders"][0]).get("device", "cpu") for group in groups}
+    pool = WorkerPool(usable_workers(workers, checked_on), run / "triage-workers", timeout, recycle=200)
     try:
         for number, group in enumerate(groups, 1):
             folder = run / group["folders"][0]

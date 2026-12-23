@@ -263,6 +263,21 @@ def test_campaign_gives_its_timeout_to_the_pool_and_to_each_job(tmp_path, monkey
     assert seen == [30.0, 30.0, 30.0, fuzz.FAMILY_TIMEOUT["python"], fuzz.FAMILY_TIMEOUT["python"]]
 
 
+def test_a_campaign_on_a_tpu_takes_one_worker_and_says_why(tmp_path, monkeypatch, capsys):
+    sizes = []
+
+    class SizedPool(fake_pool([PRECISION])):
+        def __init__(self, size, folder, timeout, recycle=200):
+            sizes.append(size)
+
+    monkeypatch.setattr(fuzz, "WorkerPool", SizedPool)
+    campaign("tensor", tmp_path / "cpu", 4, 1.0, ("cpu",), max_jobs=1)
+    assert "one worker" not in capsys.readouterr().out
+    campaign("tensor", tmp_path / "tpu", 4, 1.0, ("tpu",), max_jobs=1)
+    assert sizes == [4, 1]
+    assert "with one worker, since a TPU serves one process at a time" in capsys.readouterr().out
+
+
 def test_campaign_jobs_run_only_on_devices_where_a_requested_configuration_applies():
     jobs = list(itertools.islice(campaign_jobs("tensor", ("cpu", "cuda"), 0, 0.6, 600.0, ("openvino",)), 20))
     assert {job["device"] for job in jobs} == {"cpu"}

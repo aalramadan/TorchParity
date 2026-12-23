@@ -3,6 +3,8 @@ import os
 import tempfile
 from dataclasses import replace
 
+import pytest
+
 import torchparity.child_check as child_check
 from torchparity.child_check import check_in_child, fault_frames
 from torchparity.compile_configs import CONFIGS
@@ -71,3 +73,20 @@ def test_a_configuration_with_compiled_autograd_reaches_the_child_unchanged():
     config = replace(CONFIGS["inductor-compiled-autograd"], name="aot_eager", backend="aot_eager")
     item = json.loads(json.dumps({"config": child_check.config_fields(config), "device": "cpu"}))
     assert child_check.item_configs(item) == [config]
+
+
+def test_only_a_child_that_checks_on_a_tpu_lets_jax_open_the_tpu(monkeypatch):
+    monkeypatch.delenv("JAX_PLATFORMS", raising=False)
+    assert child_check.child_environment()["JAX_PLATFORMS"] == "cpu"
+    assert child_check.child_environment(device="tpu")["JAX_PLATFORMS"] == "tpu,cpu"
+    environments = []
+
+    def start(command, env, **options):
+        environments.append(env["JAX_PLATFORMS"])
+        raise OSError("no process in this test")
+
+    monkeypatch.setattr(child_check.subprocess, "Popen", start)
+    for device in ("cpu", "cuda", "tpu"):
+        with pytest.raises(OSError, match="no process"):
+            check_in_child([{"source": "", "device": device, "config": "eager"}])
+    assert environments == ["cpu", "cpu", "tpu,cpu"]

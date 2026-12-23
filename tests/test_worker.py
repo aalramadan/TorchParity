@@ -61,6 +61,14 @@ def test_a_missing_toolchain_in_a_compile_error_counts_as_a_failure_of_the_machi
     assert not _environment_failure(verdict("InductorError: LoweringException: AssertionError"))
 
 
+def test_a_tpu_that_another_process_holds_counts_as_a_failure_of_the_machine():
+    error = (
+        "RuntimeError: Unable to initialize backend 'tpu': UNKNOWN: The TPU is already in use by process with pid 7."
+    )
+    finding = {"config": "torchax", "kind": "error", "error": error}
+    assert _environment_failure({"eager_error": None, "findings": [finding]})
+
+
 def test_worker_restarts_after_a_failed_call_of_iree_but_not_after_a_failed_compile():
     def verdict(config, error):
         return {"eager_error": None, "findings": [{"config": config, "kind": "error", "error": error}]}

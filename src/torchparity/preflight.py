@@ -16,6 +16,7 @@ import torch
 
 from torchparity.child_check import child_environment
 from torchparity.compile_configs import CONFIGS, ON_TPU, TPU_TOPOLOGY_VARIABLE, resolve_configs
+from torchparity.device_access import jax_platforms
 from torchparity.tensor_inputs import tensor_device
 
 DEVICES: dict[str, Callable[[], bool]] = {
@@ -53,8 +54,8 @@ MISSING_PIECES = (
     ("No such file or directory: 'g++'", "a C++ compiler, such as g++"),
     (
         "torchax failed at import",
-        "a torchax that imports with this PyTorch, which a release on PyPI may lag behind: "
-        "pip install 'torchax @ git+https://github.com/google/torchax'",
+        "a torchax that imports with this PyTorch, which its last release may lag behind: "
+        "pip install --upgrade --pre torchax",
     ),
     ("JAX TPU support not installed", "libtpu, the TPU compiler of JAX: pip install 'jax[tpu]'"),
 )
@@ -98,7 +99,7 @@ def unavailable(device: str) -> str:
 @functools.cache
 def tpu_problem(timeout: float = 300.0) -> str | None:
     """Return why JAX sees no TPU on this machine, or None where jax.devices("tpu") succeeds."""
-    environment = dict(os.environ, ALLOW_MULTIPLE_LIBTPU_LOAD="1")
+    environment = dict(os.environ, ALLOW_MULTIPLE_LIBTPU_LOAD="1", JAX_PLATFORMS=jax_platforms("tpu"))
     try:
         process = subprocess.run(
             [sys.executable, "-c", TPU_CHECK], env=environment, capture_output=True, text=True, timeout=timeout
@@ -173,11 +174,16 @@ def problem_line(key: str, error: str) -> str:
 
 def failed_pairs(keys: list[str], timeout: float = 900.0) -> dict[str, str]:
     """Compile a trivial program for each device:config pair in a child process; return the error of each failure."""
+    on_tpu = [key for key in keys if key.startswith("tpu:")]
+    if 0 < len(on_tpu) < len(keys):
+        # Without a TPU, a process that asks JAX for one fails for every platform.
+        return failed_pairs([key for key in keys if key not in on_tpu], timeout) | failed_pairs(on_tpu, timeout)
     if not keys:
         return {}
     with tempfile.TemporaryDirectory(prefix="torchparity-preflight-") as folder:
         out = Path(folder) / "results.jsonl"
-        environment = dict(child_environment(), TORCHINDUCTOR_CACHE_DIR=str(Path(folder) / "inductor-cache"))
+        environment = child_environment(device="tpu" if on_tpu else "cpu")
+        environment["TORCHINDUCTOR_CACHE_DIR"] = str(Path(folder) / "inductor-cache")
         command = [sys.executable, "-m", "torchparity.preflight", str(out), *keys]
         try:
             process = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=timeout)

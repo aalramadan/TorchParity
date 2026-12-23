@@ -38,9 +38,9 @@ def report_target(folder: Path) -> tuple[Target, str, dict]:
     return target, source, record
 
 
-def run_script(script: Path, python_path: str = "", timeout: float = 600.0) -> str:
-    """Run a script with python as a user would and return what it printed, with the way it ended."""
-    env = child_environment(python_path)
+def run_script(script: Path, device: str, python_path: str = "", timeout: float = 600.0) -> str:
+    """Run a script on a device as a user would and return what it printed, with the way it ended."""
+    env = child_environment(python_path, device)
     try:
         done = subprocess.run(
             [sys.executable, script.name], cwd=script.parent, env=env, capture_output=True, text=True, timeout=timeout
@@ -100,7 +100,7 @@ def build_results(source: str, target: Target, script: Path, builds: dict[str, d
         result = check_in_child([item], build["paths"])[1][0]
         shown = matching_difference(result.get("verdict", result), target) is not None
         state = "shows the difference" if shown else f"does not show the difference (status {result.get('status')})"
-        rows.append((f"{name} ({build['torch']})", state, run_script(script, build["paths"])))
+        rows.append((f"{name} ({build['torch']})", state, run_script(script, target.device, build["paths"])))
     return rows
 
 
@@ -146,7 +146,7 @@ def write_report(folder: Path, builds: dict[str, dict]) -> Path:
         f"Output of `PYTHONHASHSEED=0 python {SCRIPT}` with PyTorch {build['torch']}:",
         "",
         "```",
-        run_script(script),
+        run_script(script, target.device),
         "```",
         "",
         f"Configurations that show the difference, from the least compiled: {', '.join(configs)}. "

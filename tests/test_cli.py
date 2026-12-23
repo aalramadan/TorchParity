@@ -104,6 +104,21 @@ def test_run_on_a_tpu_that_jax_cannot_see_exits_with_2_and_names_what_is_missing
     assert calls == []
 
 
+def test_a_campaign_takes_a_tpu_without_other_devices(tmp_path, calls, capsys, monkeypatch):
+    monkeypatch.setitem(preflight.DEVICES, "tpu", lambda: True)
+    error = usage_error(["fuzz", "--out", str(tmp_path), "--devices", "cpu,tpu"], capsys)
+    assert "--devices takes tpu alone, since a check on a TPU also runs the program on the CPU" in error
+    assert calls == []
+
+
+def test_check_on_a_tpu_that_jax_cannot_see_names_what_is_missing(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(preflight, "tpu_problem", lambda: "ModuleNotFoundError: No module named 'jax'")
+    program = tmp_path / "program.py"
+    program.write_text("def fn(x):\n    return x + 1\n\n\ndef inputs(T):\n    return T.randn(3)\n")
+    error = usage_error(["check", str(program), "--device", "tpu"], capsys)
+    assert "JAX sees no TPU (ModuleNotFoundError: No module named 'jax')" in error
+
+
 def test_a_device_added_to_the_device_table_is_accepted_by_every_command(tmp_path, calls, monkeypatch):
     monkeypatch.setitem(preflight.DEVICES, "tpu", lambda: True)
     assert main(["fuzz", "--out", str(tmp_path / "fuzz"), "--devices", "tpu"]) == 0

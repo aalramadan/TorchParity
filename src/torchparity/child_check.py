@@ -15,6 +15,7 @@ import torch._inductor.runtime.cache_dir_utils as inductor_cache
 
 from torchparity.check_program import check_program, default_scenario, run_program, seed_everything
 from torchparity.compile_configs import CONFIGS, Config, resolve_configs
+from torchparity.device_access import jax_platforms
 from torchparity.program_loader import Program, build_target, load_module, unload_module
 from torchparity.run_folder import running_build, same_build
 from torchparity.tensor_inputs import TensorFactory
@@ -27,12 +28,17 @@ KILLED = "killed"
 KILL_CODES = (-9, 137)
 
 
-def child_environment(python_path: str = "") -> dict:
-    """Return the environment of a child process that imports the PyTorch on python_path and this package."""
+def child_environment(python_path: str = "", device: str = "cpu") -> dict:
+    """Return the environment of a child that imports the PyTorch on python_path and checks programs on a device."""
     paths = [p for p in (python_path, os.environ.get("PYTHONPATH", ""), PACKAGE) if p]
     # Set iteration order depends on the hash seed; workers fix it at 0 and a finding repeats only with the same.
     environment = {"PYTHONHASHSEED": "0", **os.environ}
-    return dict(environment, PYTHONPATH=os.pathsep.join(paths), PYTHONFAULTHANDLER="1")
+    return dict(
+        environment,
+        PYTHONPATH=os.pathsep.join(paths),
+        PYTHONFAULTHANDLER="1",
+        JAX_PLATFORMS=jax_platforms(device),
+    )
 
 
 def check_in_child(items: list[dict], python_path: str = "", timeout: float = 600.0) -> tuple[dict, list[dict]]:
@@ -97,11 +103,10 @@ def _run_child(items: list[dict], python_path: str, timeout: float) -> tuple[lis
     jobs, out, err = folder / "jobs.json", folder / "results.jsonl", folder / "stderr.txt"
     jobs.write_text(json.dumps(items))
     command = [sys.executable, "-X", "faulthandler", "-m", "torchparity.child_check", str(jobs), str(out)]
+    environment = child_environment(python_path, "tpu" if any(i["device"] == "tpu" for i in items) else "cpu")
     try:
         with err.open("w") as stderr:
-            process = subprocess.Popen(
-                command, env=child_environment(python_path), stdout=subprocess.DEVNULL, stderr=stderr
-            )
+            process = subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL, stderr=stderr)
             timed_out = _wait(process, out, timeout)
         lines = [json.loads(line) for line in out.read_text().splitlines()] if out.exists() else []
         if timed_out:

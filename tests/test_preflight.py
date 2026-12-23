@@ -81,7 +81,7 @@ def test_required_pairs_check_torchax_for_every_configuration_on_a_tpu():
         (
             "torchax",
             "ImportError: torchax failed at import: AttributeError: The underlying op of 'aten.prod' has no overload",
-            "pip install 'torchax @ git+https://github.com/google/torchax'",
+            "pip install --upgrade --pre torchax",
         ),
         ("torchax-tpu", "RuntimeError: JAX TPU support not installed; cannot generate TPU topology", "jax[tpu]"),
     ],
@@ -110,13 +110,14 @@ def test_sampled_leaves_out_only_the_pairs_that_the_preflight_of_the_run_named(m
     assert sampled("cpu", "inductor-cpp-wrapper") and sampled("cuda", "inductor-max-autotune")
 
 
+@needs_torchax
 def test_failed_pairs_name_the_fix_of_a_torchax_that_fails_at_import(tmp_path, monkeypatch):
     (tmp_path / "torchax").mkdir()
     (tmp_path / "torchax" / "__init__.py").write_text(BROKEN_TORCHAX)
     child_path(monkeypatch, installed_entry_points(tmp_path / "installed"), tmp_path)
     failures = failed_pairs(["cpu:torchax"])
     line = problem_line("cpu:torchax", failures["cpu:torchax"])
-    assert "a torchax that imports with this PyTorch" in line and "git+https://github.com/google/torchax" in line
+    assert "a torchax that imports with this PyTorch" in line and "pip install --upgrade --pre torchax" in line
 
 
 def test_failed_pairs_name_the_extra_of_a_missing_torchax(tmp_path, monkeypatch):
@@ -134,7 +135,7 @@ def test_failed_pairs_pass_torchax_on_the_cpu_and_send_a_tpu_check_to_the_tpu(tm
     if "tpu:torchax" not in failures:
         pytest.skip("JAX sees a TPU")
     assert list(failures) == ["tpu:torchax"]
-    assert "Backend 'tpu' failed to initialize" in failures["tpu:torchax"]
+    assert "Unable to initialize backend 'tpu'" in failures["tpu:torchax"]
 
 
 def test_a_tpu_is_available_only_where_jax_sees_one(tmp_path, monkeypatch):

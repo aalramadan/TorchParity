@@ -156,3 +156,30 @@ def test_triage_marks_the_other_device_not_applicable_where_the_configuration_ca
     report = triage(GRADIENT_SIN, replace(mismatch_target("cuda_wrong"), device="cuda"), pool)
     assert "cpu" not in pool.devices
     assert report["other_device"] == {"device": "cpu", "mismatch": None, "status": "not applicable"}
+
+
+def test_triage_of_a_tpu_finding_runs_the_stages_and_the_other_device_on_the_cpu(monkeypatch):
+    use_backend(monkeypatch, "sin_wrong")
+    pool = InlinePool()
+    report = triage(GRADIENT_SIN, replace(mismatch_target("sin_wrong"), device="tpu"), pool, repeats=1)
+    assert pool.devices == ["tpu", "cpu", "cpu", "cpu", "tpu", "cpu"]
+    assert report["component"] == "sin_wrong"
+    assert report["other_device"] == {"device": "cpu", "mismatch": True, "status": "mismatch"}
+
+
+def test_triage_frees_the_tpu_before_other_builds_check_a_finding_there(monkeypatch):
+    use_backend(monkeypatch, "sin_wrong")
+    events = []
+
+    class NotingPool(InlinePool):
+        def run(self, jobs, on_result):
+            super().run(jobs, on_result)
+            events.append("checked")
+
+        def free_tpu(self):
+            events.append("freed")
+
+    monkeypatch.setattr(triage_module, "check_with_build", lambda source, target, path: events.append(path) or {})
+    target = replace(mismatch_target("sin_wrong"), device="tpu")
+    triage(GRADIENT_SIN, target, NotingPool(), {"old": "/old", "new": "/new"}, repeats=1)
+    assert events == ["checked", "freed", "/old", "/new"]
