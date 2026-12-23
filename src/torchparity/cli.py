@@ -279,6 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     val.add_argument("--issue", type=int, action="append", help="only this issue number; may be given more than once")
     val.add_argument("--json", type=Path, help="also write the result to this file")
+    val.add_argument("--verbose", action="store_true", help="also print what the checks of each issue wrote to stderr")
 
     bugs = sub.add_parser(
         "bugs",
@@ -402,7 +403,7 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
                 f"no program for issue {', '.join(map(str, unknown))}; known: {', '.join(map(str, sorted(known)))}"
             )
         result = validate(issues=set(args.issue) if args.issue else None)
-        print_validation(result, args.json)
+        print_validation(result, args.json, verbose=args.verbose)
         return 1 if any(row["flagged"] for row in result["rows"]) else 0
     if args.command == "report":
         return write_finding_report(parser, args)

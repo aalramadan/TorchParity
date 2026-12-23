@@ -604,3 +604,11 @@ def test_every_command_limits_inductor_to_one_compile_thread_in_its_children(tmp
     (tmp_path / "results.jsonl").write_text("")
     assert main(["summary", str(tmp_path)]) == 0
     assert os.environ["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
+
+
+def test_validate_passes_verbose_to_the_printout(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "validate", lambda issues=None: {"torch": "2.16.0", "rows": []})
+    monkeypatch.setattr(cli, "print_validation", lambda result, out=None, verbose=False: seen.update(verbose=verbose))
+    assert main(["validate", "--verbose"]) == 0
+    assert seen == {"verbose": True}
