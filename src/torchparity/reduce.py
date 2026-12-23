@@ -11,6 +11,7 @@ from typing import Any, Protocol
 import torch
 
 from torchparity.tensor_inputs import TensorFactory
+from torchparity.value_paths import normalize_repr
 
 KEEP_NAMES = {"fn", "inputs", "scenario", "make_data", "build", "Model", "GRAD", "CALLS", "PROBE"}
 DRAWS = ("randn", "rand", "randint", "special", "mask", "perm")
@@ -42,8 +43,7 @@ class Target:
 
 def error_key(message: str) -> str:
     """Return the part of a compile error that identifies it across programs."""
-    text = re.sub(r"\(at ([^):]*)(:\d+)?\)", r"(at \1)", message)
-    text = re.sub(r"torchparity_program_\d+", "program", text)
+    text = re.sub(r"\(at ([^):]*)(:\d+)?\)", r"(at \1)", normalize_repr(message))
     return re.sub(r"\d+", "N", text).strip()[:120]
 
 
@@ -257,11 +257,13 @@ class Reducer:
         return current
 
     def statements(self, source: str) -> str:
-        """Delete chunks of statements from the bodies of fn, scenario, and make_data, halving the chunk size.
+        """Delete chunks of statements from fn, scenario, make_data, inputs, and methods, halving the chunk size.
 
+        The methods are those of module-level classes, such as Model.forward and Model.__init__, whose
+        attribute assignments go once nothing reads them. Draws that literal_inputs left in inputs go too.
         After a cut the search goes on from the chunk that now sits where the cut one was, not from the start.
         """
-        for function in ("fn", "scenario", "make_data"):
+        for function in ("fn", "scenario", "make_data", "inputs", *_methods(ast.parse(source))):
             current = source
             size = None
             position = 0
@@ -316,17 +318,23 @@ class Reducer:
         return out
 
     def returns(self, source: str) -> str:
-        """Drop elements of the tuple that fn returns."""
+        """Drop elements of the tuples that fn and the forward methods of classes return."""
+        for function in ("fn", *(m for m in _methods(ast.parse(source)) if m.endswith(".forward"))):
+            source = self.returned_elements(source, function)
+        return source
+
+    def returned_elements(self, source: str, function: str) -> str:
+        """Drop elements of the tuple that one function returns."""
         current = source
         while True:
             tree = ast.parse(current)
-            body = _function_body(tree, "fn")
+            body = _function_body(tree, function)
             if not body or not isinstance(body[-1], ast.Return) or not isinstance(body[-1].value, ast.Tuple):
                 return current
             candidates = []
             for path in _tuple_paths(body[-1].value):
                 trial = copy.deepcopy(tree)
-                last = _required_function(trial, "fn").body[-1]
+                last = _required_function(trial, function).body[-1]
                 assert isinstance(last, ast.Return) and isinstance(last.value, ast.Tuple)
                 container = _tuple_at_path(last.value, path[:-1])
                 if len(container.elts) <= 1 and not path[:-1]:
@@ -601,15 +609,37 @@ def _top_level_function(tree: ast.Module, name: str) -> ast.FunctionDef | None:
     return None
 
 
+def _methods(tree: ast.Module) -> list[str]:
+    """Return the names of the methods of module-level classes, such as Model.forward."""
+    return [
+        f"{cls.name}.{stmt.name}"
+        for cls in tree.body
+        if isinstance(cls, ast.ClassDef)
+        for stmt in cls.body
+        if isinstance(stmt, ast.FunctionDef)
+    ]
+
+
+def _named_function(tree: ast.Module, name: str) -> ast.FunctionDef | None:
+    """Return a top-level function, or the method of a module-level class by a name such as Model.forward."""
+    owner, _, method = name.rpartition(".")
+    if not owner:
+        return _top_level_function(tree, name)
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ClassDef) and stmt.name == owner:
+            return next((m for m in stmt.body if isinstance(m, ast.FunctionDef) and m.name == method), None)
+    return None
+
+
 def _required_function(tree: ast.Module, name: str) -> ast.FunctionDef:
-    function = _top_level_function(tree, name)
+    function = _named_function(tree, name)
     if function is None:
         raise KeyError(name)
     return function
 
 
 def _function_body(tree: ast.Module, name: str) -> list | None:
-    function = _top_level_function(tree, name)
+    function = _named_function(tree, name)
     return None if function is None else function.body
 
 

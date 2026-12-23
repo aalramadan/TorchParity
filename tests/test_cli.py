@@ -119,7 +119,7 @@ def test_fuzz_passes_the_devices_that_the_family_can_use(tmp_path, calls, monkey
 
 def test_fuzz_passes_the_requested_configurations(tmp_path, calls):
     assert main(["fuzz", "--out", str(tmp_path), "--devices", "cpu", "--configs", "openvino"]) == 0
-    assert calls[0][1][-1] == ("openvino",)
+    assert calls[0][1][9] == ("openvino",)
 
 
 def test_fuzz_rejects_an_unknown_configuration(tmp_path, calls, capsys):
@@ -330,6 +330,28 @@ def test_report_refuses_a_folder_that_holds_no_finding(tmp_path, capsys):
     assert "is no finding folder" in usage_error(["report", str(tmp_path)], capsys)
 
 
+def timeout_folder(run):
+    folder = run / "crashes" / "tensor-cpu-4"
+    folder.mkdir(parents=True)
+    (folder / "program.py").write_text(PROGRAM)
+    verdict = {"status": "timeout", "family": "tensor", "device": "cpu", "findings": [], "stage": "inductor"}
+    (folder / "verdict.json").write_text(json.dumps(verdict))
+    (run / "results.jsonl").write_text("")
+    return folder
+
+
+def test_report_of_a_timeout_names_the_command_that_rechecks_it(tmp_path, capsys):
+    folder = timeout_folder(tmp_path)
+    assert f"torchparity check {folder / 'program.py'}" in usage_error(["report", str(folder)], capsys)
+
+
+def test_groups_name_the_timeouts_that_no_reduction_shrinks(tmp_path, capsys):
+    folder = timeout_folder(tmp_path)
+    assert main(["groups", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert f"torchparity check {folder / 'program.py'}" in out and "next: torchparity reduce" not in out
+
+
 def test_report_names_the_saved_files_and_the_command_that_runs_the_script(tmp_path, monkeypatch, capsys):
     folder = tmp_path / "findings" / "python-cpu-1"
     folder.mkdir(parents=True)
@@ -455,8 +477,9 @@ def test_ctrl_c_during_the_fuzz_phase_of_run_stops_run_with_exit_code_130(tmp_pa
 def test_run_passes_the_options_of_fuzz_to_the_campaign(tmp_path, calls):
     argv = ["run", "--out", str(tmp_path), "--devices", "cpu", "--configs", "openvino", "--seed", "5"]
     argv += ["--max-programs", "7", "--cuda-share", "0.3", "--all-templates", "--workers", "2", "--minutes", "1.5"]
+    argv += ["--timeout", "45"]
     assert main(argv) == 0
-    assert calls[0] == ("campaign", ("tensor", tmp_path, 2, 1.5, ("cpu",), 5, 0.3, 7, True, ("openvino",)))
+    assert calls[0] == ("campaign", ("tensor", tmp_path, 2, 1.5, ("cpu",), 5, 0.3, 7, True, ("openvino",), 45.0))
 
 
 def test_fuzz_and_run_offer_the_same_options_of_a_campaign():
@@ -502,6 +525,7 @@ def test_every_option_of_every_command_has_a_help_text():
         ["--max-programs", "0"],
         ["--cuda-share", "1.5"],
         ["--seed", "-1"],
+        ["--timeout", "0"],
     ],
 )
 @pytest.mark.parametrize("command", ["fuzz", "run"])

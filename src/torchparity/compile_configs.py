@@ -29,6 +29,8 @@ class Config:
     own_random: bool = False
     fullgraph: bool = False
     compiled_autograd: bool = False
+    # A call of the compiled code that fails leaves the runtime of the process broken for every later call.
+    restart_after_failed_call: bool = False
 
     def compile(self, target):
         """Return the compiled form of a function or module."""
@@ -97,7 +99,15 @@ CONFIGS = {
         Config("export", backend=export_backend, dynamic=False, inference=True, own_random=True),
         Config("aotinductor", backend=aotinductor_backend, dynamic=False, inference=True, own_random=True),
         Config("tvm", backend="tvm", dynamic=False, cpu_only=True, inference=True, own_random=True),
-        Config("iree", backend="iree_turbine", dynamic=False, cpu_only=True, inference=True, own_random=True),
+        Config(
+            "iree",
+            backend="iree_turbine",
+            dynamic=False,
+            cpu_only=True,
+            inference=True,
+            own_random=True,
+            restart_after_failed_call=True,
+        ),
     )
 }
 

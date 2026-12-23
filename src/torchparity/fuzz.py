@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from torchparity.child_check import build_of
-from torchparity.compile_configs import resolve_configs
+from torchparity.compile_configs import CONFIGS, resolve_configs
 from torchparity.found_bugs import FOUND_BUGS, GONE, TEMPLATES_VARIABLE, probe_states
 from torchparity.preflight import (
     GENERATED,
@@ -135,13 +135,17 @@ def campaign(
     max_jobs: int | None = None,
     all_templates: bool = False,
     configs: tuple[str, ...] = (),
+    timeout: float | None = None,
 ) -> Counter:
-    """Generate and check programs of a family for a number of minutes and save every finding."""
+    """Generate and check programs of a family for a number of minutes and save every finding.
+
+    A check that runs longer than timeout seconds, by default the one of the family, counts as a timeout.
+    """
     lock = lock_run(out, "fuzz")
     before = {name: os.environ.get(name) for name in (TEMPLATES_VARIABLE, UNAVAILABLE_VARIABLE)}
     try:
         return _campaign(
-            family, out, workers, minutes, devices, first_seed, cuda_share, max_jobs, all_templates, configs
+            family, out, workers, minutes, devices, first_seed, cuda_share, max_jobs, all_templates, configs, timeout
         )
     finally:
         for name, value in before.items():
@@ -222,6 +226,7 @@ def _campaign(
     max_jobs: int | None,
     all_templates: bool,
     configs: tuple[str, ...],
+    timeout: float | None,
 ) -> Counter:
     counts: Counter = Counter()
     # A folder may also hold the findings of check --out, whose seeds are names of program files.
@@ -273,7 +278,7 @@ def _campaign(
     )
     last_report = [started]
     results = open_results(out)
-    timeout = FAMILY_TIMEOUT.get(family, 600.0)
+    timeout = timeout or FAMILY_TIMEOUT.get(family, 600.0)
 
     def on_result(result: dict) -> None:
         verdict = result["verdict"]
@@ -343,9 +348,38 @@ def _campaign(
 
 
 def closing_line(out: Path) -> str:
-    """Return the line that names the findings saved in a run folder and the next command."""
+    """Return the lines that name the findings saved in a run folder and the next command."""
     saved = {name: sum(1 for p in (out / name).glob("*") if p.is_dir()) for name in FINDING_FOLDERS}
     if not any(saved.values()):
         return f"saved the outcome of each program in {out / 'results.jsonl'}; no finding yet"
     parts = ", ".join(f"{name}/ {count}" for name, count in saved.items() if count)
-    return f"saved {sum(saved.values())} findings in {out} ({parts}); next: torchparity reduce {out}"
+    line = f"saved {sum(saved.values())} findings in {out} ({parts})"
+    timeouts = timeout_folders(out)
+    if sum(saved.values()) > len(timeouts):
+        line += f"; next: torchparity reduce {out}"
+    return line + (f"\n{timeout_line(timeouts)}" if timeouts else "")
+
+
+def timeout_folders(out: Path) -> list[Path]:
+    """Return the finding folders of the checks that ran out of time, which no reduction shrinks."""
+    folders = sorted(p for p in (out / "crashes").glob("*") if p.is_dir())
+    return [p for p in folders if (read_json(p / "verdict.json") or {}).get("status") == "timeout"]
+
+
+def recheck_command(folder: Path) -> str:
+    """Return the command that checks the program of a timeout again, with three times the time of its family."""
+    verdict = read_json(folder / "verdict.json") or {}
+    stage = verdict.get("stage")
+    configs = f" --configs {stage}" if stage in CONFIGS else ""
+    seconds = 3 * FAMILY_TIMEOUT.get(verdict.get("family", ""), 600.0)
+    device = verdict.get("device", "cpu")
+    return f"torchparity check {folder / 'program.py'} --device {device}{configs} --timeout {seconds:g}"
+
+
+def timeout_line(folders: list[Path]) -> str:
+    """Return the line that names the timeouts of a run and the command that rechecks the first one."""
+    names = ", ".join(f.name for f in folders[:8]) + (f" and {len(folders) - 8} more" if len(folders) > 8 else "")
+    return (
+        f"{counted(len(folders), 'timeout')} in crashes/, which no reduction shrinks ({names}); "
+        f"recheck one with more time: {recheck_command(folders[0])}"
+    )

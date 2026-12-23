@@ -1,4 +1,5 @@
 import os
+import signal
 import tempfile
 import threading
 import time
@@ -11,7 +12,7 @@ import torch._dynamo
 import torch._inductor.config
 
 from torchparity.check_program import check_program
-from torchparity.compile_configs import resolve_configs, sampled_configs
+from torchparity.compile_configs import CONFIGS, resolve_configs, sampled_configs
 from torchparity.generators import generate
 from torchparity.program_loader import Program
 
@@ -21,6 +22,8 @@ except ImportError:
     tqdm = None
 
 MAX_RESIDENT_MB = float(os.environ.get("TORCHPARITY_MAX_RESIDENT_MB", "2000"))
+# The CUDA context that the first CUDA check sets up takes about 550 MB, which no later check adds again.
+FIRST_JOB_ALLOWANCE_MB = 1024.0
 CUDA_FAILURES = ("CUDA error", "CUDA driver error", "CUDA out of memory", "AcceleratorError")
 ENVIRONMENT_FAILURES = (
     "file too short",
@@ -44,8 +47,8 @@ def torch_settings() -> dict:
         "flush_denormal": float((torch.tensor([1e-40]) * 1.0)[0]) == 0.0,
         "anomaly": torch.is_anomaly_enabled(),
         "threads": torch.get_num_threads(),
-        "dynamo": torch._dynamo.config.save_config(),
-        "inductor": torch._inductor.config.save_config(),
+        "dynamo": torch._dynamo.config.get_config_copy(),
+        "inductor": torch._inductor.config.get_config_copy(),
     }
 
 
@@ -61,12 +64,22 @@ def restore_torch_settings(saved: dict) -> None:
     torch.set_flush_denormal(saved["flush_denormal"])
     torch.autograd.set_detect_anomaly(saved["anomaly"])
     torch.set_num_threads(saved["threads"])
-    torch._dynamo.config.load_config(saved["dynamo"])
-    torch._inductor.config.load_config(saved["inductor"])
+    # Setting every key, as load_config does, warns for each deprecated key.
+    for config, values in ((torch._dynamo.config, saved["dynamo"]), (torch._inductor.config, saved["inductor"])):
+        current = config.get_config_copy()
+        for key, value in values.items():
+            if current[key] != value:
+                setattr(config, key, value)
 
 
 def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
-    """Answer check jobs from the parent process until it sends None."""
+    """Answer check jobs from the parent process until it sends None.
+
+    The worker leads a process group of its own, which the pool kills with the processes that a program
+    started; the group also ends when the parent dies, even while a program hangs.
+    """
+    os.setpgrp()
+    threading.Thread(target=_end_with_parent, args=(os.getppid(),), daemon=True).start()
     folder_path = Path(folder)
     folder_path.mkdir(parents=True, exist_ok=True)
     Path(tmp).mkdir(exist_ok=True)
@@ -79,6 +92,8 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
     log = os.open(folder_path / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     os.dup2(log, 1)
     os.dup2(log, 2)
+    start = _resident_mb()
+    limit = None
     while True:
         try:
             job = conn.recv()
@@ -91,11 +106,22 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
         if changed:
             restore_torch_settings(settings)
             changed = torch_settings() != settings
-        broken = result["verdict"]["status"] in ("generator-error", "environment") or _cuda_failed(result["verdict"])
-        result["recycle"] = broken or changed or _resident_mb() > MAX_RESIDENT_MB
+        verdict = result["verdict"]
+        broken = verdict["status"] in ("generator-error", "environment") or _cuda_failed(verdict)
+        broken = broken or _call_broke_the_process(verdict)
+        resident = _resident_mb()
+        if limit is None:
+            limit = memory_limit(start, resident)
+        result["recycle"] = broken or changed or resident > limit
         conn.send(result)
         if result["recycle"]:
             return
+
+
+def _end_with_parent(parent: int) -> None:
+    while os.getppid() == parent:
+        time.sleep(1.0)
+    os.killpg(0, signal.SIGKILL)
 
 
 def _environment_failure(verdict: dict) -> str | None:
@@ -107,6 +133,21 @@ def _environment_failure(verdict: dict) -> str | None:
 def _cuda_failed(verdict: dict) -> bool:
     errors = [verdict.get("eager_error") or ""] + [f.get("error") or "" for f in verdict.get("findings", [])]
     return any(marker in error for error in errors for marker in CUDA_FAILURES)
+
+
+def _call_broke_the_process(verdict: dict) -> bool:
+    """Return whether compiled code that a failed call leaves broken raised after it compiled."""
+    return any(
+        f["kind"] == "error"
+        and getattr(CONFIGS.get(f["config"]), "restart_after_failed_call", False)
+        and not (f.get("error") or "").startswith("BackendCompilerFailed")
+        for f in verdict.get("findings", [])
+    )
+
+
+def memory_limit(start_mb: float, after_first_mb: float) -> float:
+    """Return the resident memory above which a worker restarts, beside what its first job set up, up to a bound."""
+    return MAX_RESIDENT_MB + min(max(after_first_mb - start_mb, 0.0), FIRST_JOB_ALLOWANCE_MB)
 
 
 def _resident_mb() -> float:

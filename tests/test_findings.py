@@ -268,10 +268,33 @@ def test_ctrl_c_during_reduce_stops_the_reduction_in_progress_and_saves_nothing_
     use_backend(monkeypatch, "sin_wrong")
     monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: InterruptingPool())
     folder = add_finding(tmp_path, "a", SIN)
-    with pytest.raises(KeyboardInterrupt):
-        reduce_run(tmp_path, workers=1)
+    # A shell that starts pytest in the background, as a supervisor does, passes SIGINT on as ignored.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            reduce_run(tmp_path, workers=1)
+    finally:
+        signal.signal(signal.SIGINT, previous)
     for thread in threading.enumerate():
         if thread is not threading.main_thread():
             thread.join(120)
     assert len(sent) <= 2 and not (folder / "reduced.json").exists()
     assert "stopping the reductions in progress" in capsys.readouterr().out
+
+
+def add_timeout(run, name: str = "tensor-cpu-4"):
+    folder = run / "crashes" / name
+    folder.mkdir(parents=True)
+    (folder / "program.py").write_text(SIN)
+    verdict = {"status": "timeout", "family": "tensor", "seed": 4, "device": "cpu", "findings": [], "stage": "inductor"}
+    (folder / "verdict.json").write_text(json.dumps(verdict))
+    return folder
+
+
+def test_reduce_names_the_timeouts_it_leaves_and_the_command_that_rechecks_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: InlinePool())
+    folder = add_timeout(tmp_path)
+    reduce_run(tmp_path, workers=1)
+    out = capsys.readouterr().out
+    assert "1 timeout" in out and folder.name in out
+    assert f"torchparity check {folder / 'program.py'} --device cpu --configs inductor --timeout" in out

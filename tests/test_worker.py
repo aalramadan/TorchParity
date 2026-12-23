@@ -1,4 +1,18 @@
-from torchparity.worker import _cuda_failed, _environment_failure
+import warnings
+
+import torch
+import torch._inductor.config
+
+from torchparity.worker import (
+    FIRST_JOB_ALLOWANCE_MB,
+    MAX_RESIDENT_MB,
+    _call_broke_the_process,
+    _cuda_failed,
+    _environment_failure,
+    memory_limit,
+    restore_torch_settings,
+    torch_settings,
+)
 from torchparity.worker_pool import WorkerPool
 
 CUDA_FAILURE = """import torch
@@ -45,3 +59,34 @@ def test_a_missing_toolchain_in_a_compile_error_counts_as_a_failure_of_the_machi
     assert _environment_failure(verdict("OSError: CUDA_HOME environment variable is not set. Please set it"))
     assert _environment_failure(verdict("CppCompileError: fatal error: Python.h: No such file or directory"))
     assert not _environment_failure(verdict("InductorError: LoweringException: AssertionError"))
+
+
+def test_worker_restarts_after_a_failed_call_of_iree_but_not_after_a_failed_compile():
+    def verdict(config, error):
+        return {"eager_error": None, "findings": [{"config": config, "kind": "error", "error": error}]}
+
+    failed_call = "IndexError: Error invoking function: c/runtime/src/iree/hal/buffer_view.c:47: OUT_OF_RANGE"
+    assert _call_broke_the_process(verdict("iree", failed_call))
+    assert not _call_broke_the_process(verdict("iree", "BackendCompilerFailed: RuntimeError: JIT compilation failed"))
+    assert not _call_broke_the_process(verdict("inductor", failed_call))
+    assert not _call_broke_the_process({"eager_error": None, "findings": [{"config": "iree", "kind": "mismatch"}]})
+
+
+def test_the_memory_limit_of_a_worker_leaves_out_what_its_first_job_set_up_up_to_a_bound():
+    # Resident memory of a worker after the import and after its first check, measured on the CPU and on CUDA.
+    assert memory_limit(717, 822) == MAX_RESIDENT_MB + 105
+    assert memory_limit(716, 1266) == MAX_RESIDENT_MB + 550
+    assert memory_limit(716, 9000) == MAX_RESIDENT_MB + FIRST_JOB_ALLOWANCE_MB
+    assert memory_limit(900, 800) == MAX_RESIDENT_MB
+
+
+def test_restoring_the_settings_sets_back_only_what_a_program_changed_without_warnings():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        saved = torch_settings()
+        before = torch._inductor.config.max_autotune
+        torch._inductor.config.max_autotune = not before
+        restore_torch_settings(saved)
+    assert torch._inductor.config.max_autotune == before
+    assert torch_settings() == saved
+    assert [str(w.message) for w in caught] == []

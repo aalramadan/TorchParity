@@ -67,6 +67,11 @@ class _Worker:
         self.done = 0
 
     def stop(self) -> None:
+        try:
+            # The group of the worker also holds the processes that its program started.
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
         if self.process.is_alive():
             self.process.kill()
             self.process.join(5)
@@ -105,8 +110,6 @@ class WorkerPool:
 
     def __init__(self, size: int, folder: Path, timeout: float, recycle: int = 200):
         os.environ.setdefault("PYTHONHASHSEED", "0")
-        # Inductor would start a sidecar with a compile process per CPU in every worker.
-        os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
         self.folder = folder
         self.timeout = timeout
         self.recycle = recycle
@@ -140,8 +143,12 @@ class WorkerPool:
         return job
 
     def run(self, jobs: Iterator[dict], on_result: Callable[[dict], None], until: float | None = None) -> None:
-        """Feed jobs to idle workers and pass each result to on_result, until the jobs or the time run out."""
+        """Feed jobs to idle workers and pass each result to on_result, until the jobs or the time run out.
+
+        A check still running when the time runs out goes on until its result or its timeout, so a hang gets a record.
+        """
         self.pending.clear()
+        noted = False
         while True:
             now = time.time()
             for worker in self.workers:
@@ -163,6 +170,14 @@ class WorkerPool:
             busy = [w for w in self.workers if w.job is not None]
             if not busy:
                 return
+            if not noted and until is not None and time.time() > until + DEADLINE_GRACE:
+                noted = True
+                left = max(w.deadline for w in busy) - time.time()
+                print(
+                    f"waiting for {len(busy)} {'check' if len(busy) == 1 else 'checks'} that may hang, "
+                    f"at most {left:.0f} s until the timeout; --timeout sets a shorter one",
+                    flush=True,
+                )
             wait([w.conn for w in busy], timeout=1.0)
             for worker in busy:
                 alive = worker.process.is_alive()
@@ -170,9 +185,6 @@ class WorkerPool:
                     self._receive(worker, on_result)
                 elif not alive:
                     self._lost(worker, "crash", on_result)
-                elif until is not None and time.time() > until + DEADLINE_GRACE:
-                    worker.stop()
-                    worker.start()
                 elif time.time() > worker.deadline:
                     self._lost(worker, "timeout", on_result)
 
@@ -189,6 +201,7 @@ class WorkerPool:
             # A broken cache file or a busy GPU gets one more try in a fresh worker with a fresh cache.
             worker.stop()
             worker.cache = self._fresh_cache()
+            self._remove_unused_caches()
             worker.start()
             self.pending.appendleft({**job, "retried": True})
             return
@@ -196,7 +209,16 @@ class WorkerPool:
         if worker.done >= self.recycle or result.get("recycle") or not worker.process.is_alive():
             # A kill keeps the loop from waiting on the exit of a CUDA process; stop() removes its tmp folder.
             worker.stop()
+            worker.cache = self._fresh_cache()
+            self._remove_unused_caches()
             worker.start()
+
+    def _remove_unused_caches(self) -> None:
+        """Remove the Inductor caches that no worker uses, which would otherwise fill the disk in a long run."""
+        used = {w.cache for w in self.workers}
+        for cache in (self.folder / "inductor-cache").glob("*"):
+            if cache not in used:
+                shutil.rmtree(cache, ignore_errors=True)
 
     def _lost(self, worker: _Worker, status: str, on_result: Callable[[dict], None]) -> None:
         job = worker.job or {}
@@ -235,12 +257,13 @@ class WorkerPool:
         )
 
     def close(self) -> None:
-        """Stop every worker."""
+        """Stop every worker and remove the Inductor caches."""
         for worker in self.workers:
             if worker.job is None:
                 worker.retire()
             else:
                 worker.stop()
+        shutil.rmtree(self.folder / "inductor-cache", ignore_errors=True)
 
 
 def _lost_error(status: str, exitcode: int | None) -> str | None:

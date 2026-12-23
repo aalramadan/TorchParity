@@ -13,9 +13,25 @@ from torchparity import __version__
 from torchparity.child_check import resolve_builds
 from torchparity.compile_configs import CONFIGS, resolve_configs
 from torchparity.finding_report import SCRIPT, write_report
-from torchparity.findings import PER_GROUP, complete_reductions, group_findings, reduce_run, triage_groups
+from torchparity.findings import (
+    PER_GROUP,
+    complete_reductions,
+    finding_folders,
+    group_findings,
+    reduce_run,
+    triage_groups,
+)
 from torchparity.found_bugs import FOUND_BUGS, PRESENT, probe_states
-from torchparity.fuzz import FAMILY_DEVICES, campaign, counted, family_devices, save_result
+from torchparity.fuzz import (
+    FAMILY_DEVICES,
+    FAMILY_TIMEOUT,
+    campaign,
+    counted,
+    family_devices,
+    save_result,
+    timeout_folders,
+    timeout_line,
+)
 from torchparity.generators import FAMILIES, generate
 from torchparity.gui.gui_command import add_gui_parser, run_gui
 from torchparity.preflight import (
@@ -157,6 +173,13 @@ def campaign_options() -> argparse.ArgumentParser:
         "--cuda-share", type=share, default=0.6, help="share of the seeds that run on the GPU (default: %(default)s)"
     )
     options.add_argument("--max-programs", type=positive_int, help="stop after this many programs")
+    defaults = ", ".join(f"{seconds:g} for {family} programs" for family, seconds in FAMILY_TIMEOUT.items())
+    options.add_argument(
+        "--timeout",
+        type=positive_float,
+        help="seconds before a check counts as a timeout; a run waits this long for a check that hangs at its end"
+        f" (default: {defaults})",
+    )
     options.add_argument(
         "--configs",
         default="",
@@ -448,6 +471,7 @@ def campaign_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace
         args.max_programs,
         args.all_templates,
         configs,
+        args.timeout,
     )
 
 
@@ -600,7 +624,10 @@ def write_finding_report(parser: argparse.ArgumentParser, args: argparse.Namespa
     except ValueError as exc:
         parser.error(str(exc))
     with lock_run(args.finding.parent.parent, "report"):
-        report = write_report(args.finding, builds)
+        try:
+            report = write_report(args.finding, builds)
+        except ValueError as exc:
+            parser.error(str(exc))
     print(f"saved {report} and {report.parent / SCRIPT}; next: python {report.parent / SCRIPT}")
     return 0
 
@@ -635,12 +662,16 @@ def print_groups(run: Path) -> int:
     complete_reductions(run)
     found = group_findings(run)
     known = [g for g in found if g["bug"]]
+    timeouts = timeout_folders(run)
+    if timeouts:
+        print(timeout_line(timeouts))
     for g in found:
         print(f"{g['count']:4d}  {g['stage']}  {g['kind']}  {g['cause'] or '-'}  {g['folders'][0]}")
         if g["bug"]:
             print(f"      found before: {g['bug']}, {g['title']}")
     if not found:
-        print(f"no reduced finding yet; next: torchparity reduce {run}")
+        if len(finding_folders(run)) > len(timeouts) or not timeouts:
+            print(f"no reduced finding yet; next: torchparity reduce {run}")
         return 0
     print(f"{counted(len(known), 'group')} of bugs found before, {len(found) - len(known)} new")
     first = next((g for g in found if not g["bug"]), found[0])
