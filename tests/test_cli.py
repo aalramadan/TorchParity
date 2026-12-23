@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import torch
 
+import torchparity
 import torchparity.cli as cli
 import torchparity.fuzz as fuzz
 from torchparity import preflight
@@ -441,3 +442,73 @@ def test_ctrl_c_during_the_fuzz_phase_of_run_stops_run_with_exit_code_130(tmp_pa
     assert main(["run", "--family", "python", "--out", str(tmp_path), "--devices", "cpu"]) == 130
     assert calls == []
     assert "run the same command to continue" in capsys.readouterr().out
+
+
+def test_run_passes_the_options_of_fuzz_to_the_campaign(tmp_path, calls):
+    argv = ["run", "--out", str(tmp_path), "--devices", "cpu", "--configs", "openvino", "--seed", "5"]
+    argv += ["--max-programs", "7", "--cuda-share", "0.3", "--all-templates", "--workers", "2", "--minutes", "1.5"]
+    assert main(argv) == 0
+    assert calls[0] == ("campaign", ("tensor", tmp_path, 2, 1.5, ("cpu",), 5, 0.3, 7, True, ("openvino",)))
+
+
+def test_fuzz_and_run_offer_the_same_options_of_a_campaign():
+    commands = cli.build_parser()._subparsers._group_actions[0].choices
+    options = {name: {o for a in commands[name]._actions for o in a.option_strings} for name in ("fuzz", "run")}
+    assert options["fuzz"] <= options["run"]
+
+
+def test_version_prints_the_version_of_the_package(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"torchparity {torchparity.__version__}"
+
+
+def test_every_option_of_every_command_has_a_help_text():
+    commands = cli.build_parser()._subparsers._group_actions[0].choices
+    missing = [
+        f"{name} {action.dest}" for name, command in commands.items() for action in command._actions if not action.help
+    ]
+    assert missing == []
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--workers", "0"],
+        ["--workers", "-2"],
+        ["--minutes", "-1"],
+        ["--minutes", "0"],
+        ["--max-programs", "0"],
+        ["--cuda-share", "1.5"],
+        ["--seed", "-1"],
+    ],
+)
+@pytest.mark.parametrize("command", ["fuzz", "run"])
+def test_fuzz_and_run_reject_values_that_would_check_nothing(command, options, tmp_path, calls, capsys):
+    assert options[0] in usage_error([command, "--out", str(tmp_path), *options], capsys)
+    assert calls == []
+
+
+def test_fuzz_rejects_an_out_path_that_is_a_file(tmp_path, calls, capsys):
+    (tmp_path / "file").write_text("")
+    assert "not a folder" in usage_error(["fuzz", "--out", str(tmp_path / "file")], capsys)
+
+
+@pytest.mark.parametrize("options", [["--workers", "0"], ["--limit", "0"]])
+def test_reduce_rejects_values_that_are_not_positive(options, tmp_path, calls, capsys):
+    (tmp_path / "results.jsonl").write_text("")
+    assert options[0] in usage_error(["reduce", str(tmp_path), *options], capsys)
+    assert calls == []
+
+
+def test_check_rejects_a_timeout_that_is_not_positive(tmp_path, capsys):
+    assert "--timeout" in usage_error(["check", write(tmp_path, "program.py", PROGRAM), "--timeout", "-5"], capsys)
+
+
+@pytest.mark.parametrize("command", ["fuzz", "run", "reduce"])
+def test_the_help_of_fuzz_run_and_reduce_lists_the_exit_codes(command, capsys):
+    with pytest.raises(SystemExit):
+        main([command, "--help"])
+    out = capsys.readouterr().out
+    assert all(f"\n  {code} " in out for code in (0, 1, 2, 130))
