@@ -7,6 +7,7 @@ import torch
 from torchparity.check_program import run_program
 from torchparity.found_bugs import switched_on
 from torchparity.generators.tensor_modules import ModuleParts, module_scenario, module_statement
+from torchparity.preflight import sampled
 from torchparity.program_loader import Program
 from torchparity.tensor_inputs import TensorFactory
 
@@ -1494,11 +1495,11 @@ class TensorProgramBuilder:
         r = self.rng
         if r.random() < 0.5:
             names.append("inductor-dynamic")
-        if self.device == "cuda" and r.random() < 0.06:
+        if self.device == "cuda" and r.random() < 0.06 and sampled(self.device, "inductor-max-autotune"):
             names.append("inductor-max-autotune")
         if self.device == "cuda" and self.calls > 1 and r.random() < 0.5:
             names.append("inductor-cudagraphs")
-        if r.random() < 0.05:
+        if r.random() < 0.05 and sampled(self.device, "inductor-cpp-wrapper"):
             names.append("inductor-cpp-wrapper")
         if (self.parts is not None or not self.grad) and r.random() < (0.25 if self.parts is not None else 0.05):
             names.append("inductor-freezing")

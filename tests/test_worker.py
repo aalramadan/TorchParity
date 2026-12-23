@@ -1,4 +1,4 @@
-from torchparity.worker import _cuda_failed
+from torchparity.worker import _cuda_failed, _environment_failure
 from torchparity.worker_pool import WorkerPool
 
 CUDA_FAILURE = """import torch
@@ -36,3 +36,12 @@ def test_worker_restarts_only_after_errors_that_leave_cuda_unusable():
     assert _cuda_failed(verdict("RuntimeError: CUDA error: device-side assert triggered"))
     assert _cuda_failed(verdict("AcceleratorError: an illegal memory access was encountered"))
     assert not _cuda_failed(verdict("NotImplementedError: Could not run 'aten::foo' from the 'CUDA' backend"))
+
+
+def test_a_missing_toolchain_in_a_compile_error_counts_as_a_failure_of_the_machine():
+    def verdict(error):
+        return {"eager_error": None, "findings": [{"config": "inductor-cpp-wrapper", "kind": "error", "error": error}]}
+
+    assert _environment_failure(verdict("OSError: CUDA_HOME environment variable is not set. Please set it"))
+    assert _environment_failure(verdict("CppCompileError: fatal error: Python.h: No such file or directory"))
+    assert not _environment_failure(verdict("InductorError: LoweringException: AssertionError"))

@@ -7,6 +7,7 @@ import pytest
 import torchparity.fuzz as fuzz
 from torchparity.found_bugs import FOUND_BUGS, TEMPLATES_VARIABLE
 from torchparity.fuzz import campaign, campaign_jobs, family_devices, seeds_to_recheck
+from torchparity.preflight import UNAVAILABLE_VARIABLE, PreflightFailed
 from torchparity.run_folder import RunBusy, lock_run, read_json
 
 GROSS = {"config": "aot_eager", "kind": "mismatch", "severity": "gross", "mismatches": []}
@@ -21,6 +22,7 @@ BUILD = {"torch": "2.15.0", "git": "abc", "path": "/torch", "python": "3.14.0"}
 def known_build(monkeypatch):
     monkeypatch.setattr(fuzz, "build_of", lambda python_path="": BUILD)
     monkeypatch.setattr(fuzz, "probe_states", lambda bugs, python_path="", workers=2: (BUILD, {}))
+    monkeypatch.setattr(fuzz, "failed_pairs", lambda keys: {})
 
 
 def fake_pool(findings, interrupt_after=None):
@@ -189,3 +191,59 @@ def test_seeds_to_recheck_include_the_seeds_that_the_machine_failed():
     records = [{"seed": 0, "status": "ok"}, {"seed": 1, "status": "environment"}, {"seed": 2, "status": "ok"}]
     assert seeds_to_recheck(records, [0], []) == ([1], [])
     assert seeds_to_recheck(records, [0], [1]) == ([], [1])
+
+
+def test_campaign_stops_before_any_check_when_the_machine_cannot_compile_a_required_configuration(
+    tmp_path, monkeypatch
+):
+    pool = fake_pool([PRECISION])
+    pool.seeds = []
+    monkeypatch.setattr(fuzz, "WorkerPool", pool)
+    monkeypatch.setattr(fuzz, "failed_pairs", lambda keys: {k: "fatal error: Python.h: No such file" for k in keys})
+    with pytest.raises(PreflightFailed, match="inductor cannot compile on cpu; this machine lacks .*Python.h"):
+        campaign("python", tmp_path, 1, 1.0, ("cpu",), max_jobs=3)
+    assert pool.seeds == [] and not (tmp_path / "results.jsonl").exists()
+
+
+def test_campaign_leaves_out_the_optional_configurations_that_fail_the_preflight(tmp_path, monkeypatch, capsys):
+    seen = {}
+
+    class EnvironmentPool(fake_pool([PRECISION])):
+        def run(self, jobs, on_result, until=None):
+            seen["unavailable"] = os.environ.get(UNAVAILABLE_VARIABLE)
+            super().run(jobs, on_result, until)
+
+    asked = []
+
+    def failing(keys):
+        asked.extend(keys)
+        return {"cuda:inductor-cpp-wrapper": "OSError: CUDA_HOME environment variable is not set"}
+
+    monkeypatch.setattr(fuzz, "WorkerPool", EnvironmentPool)
+    monkeypatch.setattr(fuzz, "failed_pairs", failing)
+    campaign("tensor", tmp_path, 1, 1.0, ("cpu", "cuda"), max_jobs=1)
+    assert set(asked) == {
+        "cpu:inductor",
+        "cuda:inductor",
+        "cpu:inductor-cpp-wrapper",
+        "cuda:inductor-cpp-wrapper",
+        "cuda:inductor-max-autotune",
+    }
+    assert seen["unavailable"] == "cuda:inductor-cpp-wrapper"
+    assert "left out inductor-cpp-wrapper on cuda" in capsys.readouterr().out
+    assert UNAVAILABLE_VARIABLE not in os.environ
+
+
+def test_campaign_checks_only_the_requested_configurations_and_caches_the_passed_ones(tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(fuzz, "WorkerPool", fake_pool([PRECISION]))
+    monkeypatch.setattr(fuzz, "failed_pairs", lambda keys: asked.append(list(keys)) or {})
+    for cpath in ("", "", "/elsewhere"):
+        monkeypatch.setenv("CPATH", cpath)
+        campaign("tensor", tmp_path, 1, 1.0, ("cpu", "cuda"), max_jobs=1, configs=("openvino", "aot_eager"))
+    assert [keys for keys in asked if keys] == [["cpu:openvino"], ["cpu:openvino"]]
+
+
+def test_campaign_jobs_run_only_on_devices_where_a_requested_configuration_applies():
+    jobs = list(itertools.islice(campaign_jobs("tensor", ("cpu", "cuda"), 0, 0.6, 600.0, ("openvino",)), 20))
+    assert {job["device"] for job in jobs} == {"cpu"}

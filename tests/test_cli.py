@@ -10,6 +10,7 @@ from torchparity.cli import main
 from torchparity.findings import finding_folders
 from torchparity.found_bugs import FOUND_BUGS
 from torchparity.generators import generate
+from torchparity.preflight import PreflightFailed
 from torchparity.run_folder import RunBusy
 from torchparity.triage import primary_target
 
@@ -353,3 +354,48 @@ def test_summary_counts_checks_that_the_machine_failed_and_names_the_recheck(tmp
     (tmp_path / "results.jsonl").write_text(json.dumps(record) + "\n")
     assert main(["summary", str(tmp_path)]) == 0
     assert "such as a lack of memory: 1; the same fuzz command checks them again" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["fuzz", "run"])
+def test_fuzz_and_run_end_with_exit_code_9_and_the_missing_piece_when_the_preflight_fails(
+    command, tmp_path, calls, monkeypatch, capsys
+):
+    def failing(*args, **kwargs):
+        raise PreflightFailed(
+            "inductor cannot compile on cpu; this machine lacks the header files of Python (Python.h)"
+        )
+
+    monkeypatch.setattr(cli, "campaign", failing)
+    assert main([command, "--out", str(tmp_path), "--devices", "cpu"]) == 9
+    assert "Python.h" in capsys.readouterr().err
+    assert calls == []
+
+
+def compile_error_check(monkeypatch):
+    verdict = {
+        "status": "error",
+        "device": "cpu",
+        "seconds": 1.0,
+        "findings": [
+            {"config": "inductor", "kind": "error", "error": "InductorError: CppCompileError: C++ compile error"}
+        ],
+    }
+    result = {"family": "check", "seed": "program", "device": "cpu", "source": PROGRAM, "verdict": verdict}
+    monkeypatch.setattr(cli, "check_file", lambda *args: result)
+
+
+def test_check_reports_a_compile_error_that_the_machine_causes_with_exit_code_9_and_saves_nothing(
+    tmp_path, monkeypatch, capsys
+):
+    compile_error_check(monkeypatch)
+    monkeypatch.setattr(cli, "failed_pairs", lambda keys: {k: "fatal error: Python.h: No such file" for k in keys})
+    out = tmp_path / "run"
+    assert main(["check", write(tmp_path, "program.py", PROGRAM), "--configs", "inductor", "--out", str(out)]) == 9
+    assert "this machine lacks the header files of Python (Python.h)" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_check_keeps_a_compile_error_that_the_preflight_does_not_explain(tmp_path, monkeypatch):
+    compile_error_check(monkeypatch)
+    monkeypatch.setattr(cli, "failed_pairs", lambda keys: {})
+    assert main(["check", write(tmp_path, "program.py", PROGRAM), "--configs", "inductor"]) == 3

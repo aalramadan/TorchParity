@@ -7,7 +7,19 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from torchparity.child_check import build_of
+from torchparity.compile_configs import resolve_configs
 from torchparity.found_bugs import FOUND_BUGS, GONE, TEMPLATES_VARIABLE, probe_states
+from torchparity.preflight import (
+    GENERATED,
+    UNAVAILABLE_VARIABLE,
+    PreflightFailed,
+    environment_key,
+    failed_pairs,
+    missing_piece,
+    optional_pairs,
+    problem_line,
+    required_pairs,
+)
 from torchparity.run_folder import (
     RUN_RECORD,
     latest_records,
@@ -53,6 +65,12 @@ def family_devices(family: str, devices: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(d for d in devices if d in FAMILY_DEVICES.get(family, devices))
 
 
+def job_devices(family: str, devices: tuple[str, ...], configs: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Return the devices of a campaign: those of the family on which a requested configuration applies."""
+    allowed = family_devices(family, devices)
+    return tuple(d for d in allowed if not configs or resolve_configs(list(configs), d))
+
+
 def campaign_jobs(
     family: str,
     devices: tuple[str, ...],
@@ -66,7 +84,7 @@ def campaign_jobs(
 
     Jobs with configs run under those configurations in place of the ones that each program picks.
     """
-    allowed = family_devices(family, devices)
+    allowed = job_devices(family, devices, configs)
     for i, seed in enumerate(itertools.chain(recheck, itertools.count(first_seed))):
         if "cuda" in allowed and "cpu" in allowed:
             device = "cuda" if (seed * 7919) % 1000 < cuda_share * 1000 else "cpu"
@@ -114,17 +132,48 @@ def campaign(
 ) -> Counter:
     """Generate and check programs of a family for a number of minutes and save every finding."""
     lock = lock_run(out, "fuzz")
-    before = os.environ.get(TEMPLATES_VARIABLE)
+    before = {name: os.environ.get(name) for name in (TEMPLATES_VARIABLE, UNAVAILABLE_VARIABLE)}
     try:
         return _campaign(
             family, out, workers, minutes, devices, first_seed, cuda_share, max_jobs, all_templates, configs
         )
     finally:
-        if before is None:
-            os.environ.pop(TEMPLATES_VARIABLE, None)
-        else:
-            os.environ[TEMPLATES_VARIABLE] = before
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         lock.close()
+
+
+def check_compilers(
+    family: str, out: Path, devices: tuple[str, ...], configs: tuple[str, ...], record: dict, build: dict
+) -> list[str]:
+    """Compile a trivial program for each configuration that a campaign may use; return the pairs to leave out.
+
+    A requested configuration, or Inductor for generated programs, that fails stops the campaign with
+    PreflightFailed. The passed pairs stay in the run record for the same build and compiler variables.
+    """
+    required = required_pairs(devices, configs or (GENERATED,))
+    optional = optional_pairs(devices) if family == "tensor" and not configs else []
+    key = environment_key(build)
+    cached = record.get("preflight", {})
+    passed = set(cached.get("passed", [])) if cached.get("key") == key else set()
+    pending = [k for k in required + optional if k not in passed]
+    failures = {}
+    if pending:
+        print(f"checking that this machine compiles for {', '.join(pending)}", flush=True)
+        failures = failed_pairs(pending)
+    record["preflight"] = {"key": key, "passed": sorted(passed | {k for k in pending if k not in failures})}
+    blocking = [k for k in required if k in failures]
+    if blocking:
+        write_json(out / RUN_RECORD, record)
+        raise PreflightFailed("\n".join(problem_line(k, failures[k]) for k in blocking))
+    left = [k for k in optional if k in failures]
+    for k in left:
+        device, name = k.split(":", 1)
+        print(f"left out {name} on {device}: this machine lacks {missing_piece(name, failures[k])}", flush=True)
+    return left
 
 
 def templates_to_switch(family: str, record: dict, build: dict, all_templates: bool) -> list[str]:
@@ -189,6 +238,8 @@ def _campaign(
             f"the programs checked from now on run on PyTorch {build.get('torch')}",
             flush=True,
         )
+    devices = job_devices(family, devices, configs)
+    os.environ[UNAVAILABLE_VARIABLE] = ",".join(check_compilers(family, out, devices, configs, record, build))
     switched = templates_to_switch(family, record, build, all_templates)
     os.environ[TEMPLATES_VARIABLE] = ",".join(switched)
     started = time.time()
@@ -208,8 +259,7 @@ def _campaign(
     )
     write_json(out / RUN_RECORD, record)
     print(
-        f"checking {family} programs on {', '.join(family_devices(family, devices))} with PyTorch "
-        f"{build.get('torch')} for {minutes:g} minutes",
+        f"checking {family} programs on {', '.join(devices)} with PyTorch {build.get('torch')} for {minutes:g} minutes",
         flush=True,
     )
     last_report = [started]

@@ -14,7 +14,14 @@ from torchparity.findings import PER_GROUP, complete_reductions, group_findings,
 from torchparity.found_bugs import FOUND_BUGS, PRESENT, probe_states
 from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices, save_result
 from torchparity.generators import generate
-from torchparity.preflight import DEVICES, requested_devices
+from torchparity.preflight import (
+    DEVICES,
+    PreflightFailed,
+    failed_pairs,
+    problem_line,
+    requested_devices,
+    required_pairs,
+)
 from torchparity.run_folder import RunBusy, build_note, latest_records, lock_run, read_results
 from torchparity.validation import print_validation, validate
 from torchparity.worker_pool import WorkerPool
@@ -154,6 +161,9 @@ def main(argv: list[str] | None = None) -> int:
     except RunBusy as exc:
         print(exc, file=sys.stderr)
         return 1
+    except PreflightFailed as exc:
+        print(f"this machine cannot run the checks:\n{exc}", file=sys.stderr)
+        return EXIT_CODES["environment"]
     except KeyboardInterrupt:
         print("interrupted; the results finished so far are saved; run the same command to continue", flush=True)
         return 130
@@ -206,6 +216,10 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             print(json.dumps(verdict, indent=2))
         else:
             print_verdict(verdict)
+        problems = machine_problems(verdict)
+        if problems:
+            print("the machine, not the program, caused the errors:\n" + "\n".join(problems), file=sys.stderr)
+            return EXIT_CODES["environment"]
         if args.out is not None:
             save_check(args.out, result)
         return EXIT_CODES.get(verdict["status"], 3)
@@ -289,6 +303,15 @@ def program_problem(path: Path) -> str | None:
             "as examples/format_spec.py shows"
         )
     return None
+
+
+def machine_problems(verdict: dict) -> list[str]:
+    """Return a line for each configuration whose compile error a trivial program on the same device repeats."""
+    failed = tuple(dict.fromkeys(f["config"] for f in verdict.get("findings", []) if f["kind"] == "error"))
+    if not failed:
+        return []
+    failures = failed_pairs(required_pairs((verdict["device"],), failed))
+    return [problem_line(key, error) for key, error in failures.items()]
 
 
 def check_file(path: Path, device: str, configs: list[str], invalid_inputs: bool, timeout: float) -> dict:
