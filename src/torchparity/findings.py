@@ -1,3 +1,4 @@
+import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator
@@ -106,13 +107,17 @@ def reduce_plan(
 
 
 class ProgressPool:
-    """The pool of one reduction, which prints its progress now and then and sends no check after a deadline."""
+    """The pool of one reduction, which prints its progress now and then and sends no check after a deadline.
 
-    def __init__(self, pool, deadline: float | None, progress: Callable[[], str]):
+    It also sends no check once stop is set, as after Ctrl+C.
+    """
+
+    def __init__(self, pool, deadline: float | None, progress: Callable[[], str], stop: threading.Event):
         self.pool = pool
         self.workers = pool.workers
         self.deadline = deadline
         self.progress = progress
+        self.stop = stop
         self.stopped = False
         self.last = time.time()
 
@@ -121,6 +126,8 @@ class ProgressPool:
 
         def until_deadline():
             for job in jobs:
+                if self.stop.is_set():
+                    return
                 if self.deadline is not None and time.time() >= self.deadline:
                     self.stopped = True
                     return
@@ -149,6 +156,7 @@ def reduce_run(
     With minutes, no finding starts after the limit, and a reduction in progress keeps the smallest program found.
     """
     deadline = None if minutes is None else time.time() + minutes * 60
+    stop = threading.Event()
     chosen, skipped = reduce_plan(run, limit, per_group)
     count = max(1, min(workers, len(chosen)))
     budget = "every finding" if per_group is None else f"at most {per_group} findings of each group"
@@ -162,7 +170,7 @@ def reduce_run(
             return None
         pool = pools.get()
         try:
-            return reduce_finding(*job, pool, deadline)
+            return reduce_finding(*job, pool, deadline, stop)
         finally:
             pools.put(pool)
 
@@ -173,7 +181,13 @@ def reduce_run(
         while chosen and (deadline is None or time.time() < deadline):
             attempted |= {folder for folder, _ in chosen}
             with ThreadPoolExecutor(count) as threads:
-                done += [d for d in threads.map(reduce_one, chosen) if d]
+                try:
+                    done += [d for d in threads.map(reduce_one, chosen) if d]
+                except KeyboardInterrupt:
+                    # The threads would otherwise finish their reductions before the command ends.
+                    stop.set()
+                    print("stopping the reductions in progress after their current checks", flush=True)
+                    raise
             left = None if limit is None else limit - len(attempted)
             chosen, skipped = reduce_plan(run, left, per_group, frozenset(attempted)) if left != 0 else ([], skipped)
     finally:
@@ -198,11 +212,15 @@ def reduce_run(
     return done
 
 
-def reduce_finding(folder: Path, target: Target, pool, deadline: float | None = None) -> dict | None:
+def reduce_finding(
+    folder: Path, target: Target, pool, deadline: float | None = None, stop: threading.Event | None = None
+) -> dict | None:
     """Reduce one finding with a pool, save reduced.py, reduced.json, and repro.py, and return its record.
 
     After the deadline the reduction sends no more checks and saves the smallest program that kept the target.
+    Once stop is set, it sends no more checks and saves nothing, so that a later reduce starts it again.
     """
+    stop = stop or threading.Event()
     start = time.time()
     source = (folder / "program.py").read_text()
 
@@ -211,10 +229,10 @@ def reduce_finding(folder: Path, target: Target, pool, deadline: float | None = 
         minutes = (time.time() - start) / 60
         return f"reducing {folder.name}: {reducer.checks} checks in {minutes:.1f} min, {lines} lines left"
 
-    limited = ProgressPool(pool, deadline, progress)
+    limited = ProgressPool(pool, deadline, progress, stop)
     reducer = Reducer(limited, target)
     first = reducer.fails([source])[0]
-    if limited.stopped:
+    if limited.stopped or stop.is_set():
         return None
     if not first:
         earlier = read_json(folder / "reduced.json") or {}
@@ -223,6 +241,8 @@ def reduce_finding(folder: Path, target: Target, pool, deadline: float | None = 
         print(f"kept {folder.name} unreduced: {NOT_REPEATED}", flush=True)
         return None
     reduced = reducer.reduce(source)
+    if stop.is_set():
+        return None
     write_text(folder / "reduced.py", reduced)
     record = {
         "reproduced": True,

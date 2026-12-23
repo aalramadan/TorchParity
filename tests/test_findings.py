@@ -1,5 +1,8 @@
 import json
+import os
+import signal
 import threading
+import time
 
 import pytest
 from test_reduce import SEGFAULTS, CrashingPool, InlinePool, use_backend
@@ -245,3 +248,30 @@ def test_reduce_run_counts_one_finding_and_one_worker_in_the_singular(tmp_path, 
     add_finding(tmp_path, "a", SIN)
     reduce_run(tmp_path, workers=1)
     assert "reducing 1 finding with 1 worker, " in capsys.readouterr().out
+
+
+def test_ctrl_c_during_reduce_stops_the_reduction_in_progress_and_saves_nothing_for_it(tmp_path, monkeypatch, capsys):
+    sent = []
+
+    class InterruptingPool(SerialInlinePool):
+        def run(self, jobs, on_result):
+            def counted():
+                for job in jobs:
+                    sent.append(job["id"])
+                    if len(sent) == 1:
+                        os.kill(os.getpid(), signal.SIGINT)
+                        time.sleep(0.5)
+                    yield job
+
+            super().run(counted(), on_result)
+
+    use_backend(monkeypatch, "sin_wrong")
+    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: InterruptingPool())
+    folder = add_finding(tmp_path, "a", SIN)
+    with pytest.raises(KeyboardInterrupt):
+        reduce_run(tmp_path, workers=1)
+    for thread in threading.enumerate():
+        if thread is not threading.main_thread():
+            thread.join(120)
+    assert len(sent) <= 2 and not (folder / "reduced.json").exists()
+    assert "stopping the reductions in progress" in capsys.readouterr().out
