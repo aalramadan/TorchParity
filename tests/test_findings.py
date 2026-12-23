@@ -268,8 +268,13 @@ def test_ctrl_c_during_reduce_stops_the_reduction_in_progress_and_saves_nothing_
     use_backend(monkeypatch, "sin_wrong")
     monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: InterruptingPool())
     folder = add_finding(tmp_path, "a", SIN)
-    with pytest.raises(KeyboardInterrupt):
-        reduce_run(tmp_path, workers=1)
+    # A shell that starts pytest in the background, as a supervisor does, passes SIGINT on as ignored.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            reduce_run(tmp_path, workers=1)
+    finally:
+        signal.signal(signal.SIGINT, previous)
     for thread in threading.enumerate():
         if thread is not threading.main_thread():
             thread.join(120)
