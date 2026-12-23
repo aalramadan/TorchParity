@@ -5,6 +5,7 @@ import types
 
 import torch
 
+from torchparity.check_program import run_program
 from torchparity.program_loader import Program
 from torchparity.tensor_inputs import TensorFactory
 
@@ -169,6 +170,18 @@ class MyList(list):
         return super().__len__() + 1
 
 
+class Epochs:
+    def __init__(self, start=0):
+        self.epoch = start
+
+    def __iter__(self):
+        self.epoch += 1
+        return iter([self.epoch, self.epoch + 10])
+
+    def __repr__(self):
+        return f"Epochs({self.epoch})"
+
+
 STATE = {"scale": 2, "calls": 0}
 OPTIONS = [1, 2]
 COUNTER = 0
@@ -247,6 +260,30 @@ INT_EXPR = (
     "$pair.left + $pair.right",
     "len($bytes)",
     "$flag + $flag",
+    "next($iter, -1)",
+    "sum($iter)",
+    "len(list($iter))",
+    "sum($epochs)",
+    "$epochs.epoch",
+    "max($epochs)",
+    "$a ** 40",
+    "2 ** 64 + $a",
+    "(-$a - 1) // 3",
+    "(-$a - 1) % 3",
+    "divmod(-$a - 7, 4)[0]",
+    "-7 // $z",
+    "-7 % $z",
+    "round(-2.5) + round(3.5) + $a",
+    "int($f * 1e10)",
+    "int(-$f)",
+    "$a * 10 ** 18",
+    "(1 << 63) - $a",
+    "math.floor(-$f)",
+    "round($a, -1)",
+    "int(float($a) * 0.1)",
+    "min($nums, key=abs)",
+    "$s.rfind($ch)",
+    "len($s.split())",
 )
 FLOAT_EXPR = (
     "$a / $z",
@@ -277,6 +314,15 @@ FLOAT_EXPR = (
     "math.frexp($f)[0]",
     "math.prod($nums) * 0.5",
     "$a * 1e-3",
+    "divmod($f, -1.5)[1]",
+    "round($f, 3)",
+    "$f % -2.5",
+    "-$f // 1.5",
+    "float(2 ** 53 + $a)",
+    "math.fmod(-$f, 2)",
+    "$a / 3 * 3",
+    "1e308 * ($a % 2 + 1)",
+    "-0.0 * $f",
 )
 BOOL_EXPR = (
     "math.isclose($f, $g)",
@@ -320,6 +366,9 @@ BOOL_EXPR = (
     "x.requires_grad",
     "x.dtype == torch.float32",
     "x.is_floating_point()",
+    "$s.isalpha()",
+    "$s.endswith(($ch, $ch2))",
+    "$s.islower()",
 )
 STR_EXPR = (
     "str($any)",
@@ -369,6 +418,23 @@ STR_EXPR = (
     "repr($box)",
     "f'{$a=}'",
     "str(x.device)",
+    "$s.capitalize()",
+    "$s.rstrip($ch)",
+    "$s.translate(str.maketrans('ab', 'ba'))",
+    "' '.join(reversed($s.split()))",
+    "$s.replace($ch, '', 1)",
+    "$s.rjust(6, $ch)",
+    "'|'.join($strs)",
+    "$s.encode().hex()",
+    "'%s-%s' % ($s, $s2)",
+    "$s.split($ch, 1)[0]",
+    "$s[::-2]",
+    "$s[-1:0:-1]",
+    "'{0}{1}{0}'.format($s, $a)",
+    "$s.removesuffix($ch)",
+    "max($strs, key=len)",
+    "min($strs, key=lambda s: (len(s), s))",
+    "repr($epochs)",
 )
 LIST_EXPR = (
     "sorted($seq)",
@@ -437,6 +503,29 @@ LIST_EXPR = (
     "list($s)",
     "[ord(c) for c in $s]",
     "[x.size(i) for i in range(x.dim())]",
+    "list($iter)",
+    "[next($iter, -1), next($iter, -1)]",
+    "list(zip($iter, $seq))",
+    "list(itertools.islice($iter, 2))",
+    "list($epochs)",
+    "[v for v in $epochs]",
+    "(lambda c: [next(c) for _ in range(3)])(itertools.cycle($epochs)) + [$epochs.epoch]",
+    "sorted($seq, key=lambda v: (type(v).__name__, str(v)))",
+    "sorted($strs, key=str.lower)",
+    "sorted($nums, key=lambda v: (v % 3, -v))",
+    "sorted($d.items(), key=lambda kv: str(kv))",
+    "sorted($strs, key=lambda s: s[::-1], reverse=True)",
+    "sorted(enumerate($nums), key=operator.itemgetter(1))",
+    "$list[::-1]",
+    "$list[::-2]",
+    "$list[-2::-1]",
+    "$list[-1:-4:-1]",
+    "list(map(lambda p: p[0] * p[1], enumerate(reversed($nums))))",
+    "[i for i, v in enumerate($seq) if v]",
+    "list(zip(*zip($seq, $seq2)))",
+    "list(filter(lambda v: v % 2, map(abs, $nums)))",
+    "list(reversed(list(enumerate($seq))))",
+    "[a + b for a, b in zip($nums, reversed($nums))]",
 )
 DICT_EXPR = (
     "dict($d)",
@@ -458,6 +547,8 @@ DICT_EXPR = (
     "collections.Counter($s) - collections.Counter($s2)",
     "{**STATE}",
     "dict(STATE, extra=$a)",
+    "dict(zip(reversed($strs), $nums))",
+    "dict(enumerate(reversed($seq)))",
 )
 SET_EXPR = (
     "set($seq)",
@@ -495,6 +586,7 @@ TUPLE_EXPR = (
     "x.stride()",
     "math.frexp($f)",
     "tuple(map(len, $strs))",
+    "$tup[::-1]",
 )
 OBJECT_EXPR = (
     "Box($a)",
@@ -507,6 +599,11 @@ OBJECT_EXPR = (
     "Color($k)",
     "Level($k2)",
     "WithMeter($a)",
+    "iter($seq)",
+    "reversed($list)",
+    "(v * v for v in $nums)",
+    "map(abs, $nums)",
+    "enumerate($seq)",
 )
 MUTATE = (
     "$list.append($any)",
@@ -550,6 +647,9 @@ MUTATE = (
     "$f *= 2",
     "$nums.sort()",
     "$list[-1:] = []",
+    "$list.sort(key=lambda v: (type(v).__name__, str(v)))",
+    "$point.x, $point.y = $point.y, $point.x",
+    "$box.value = [$box.value]",
 )
 BLOCKS = (
     "$n = []\nfor v in $seq:\n    if v == $a:\n        break\n    $n.append(v)\nelse:\n    $n.append(-1)",
@@ -560,7 +660,8 @@ BLOCKS = (
     "$n = 0\nwhile $n < $a % 5:\n    $n += 1",
     "with Tracker() as tr:\n    $n = len(tr.log)\n$n2 = tr.log",
     "with contextlib.suppress(KeyError):\n    $d.pop('missing')\n$n = len($d)",
-    "def g(v, k=$a):\n    return v * k\n$n = [g(v) for v in $nums]",
+    # A list in scope may hold a string by a later call, and the int in scope may reach 2**63.
+    "def g(v, k=$a % 4):\n    return v * k\n$n = [g(v) for v in $nums]",
     "def gen(n):\n    for i in range(n):\n        yield i * i\n$n = list(gen($a % 6))",
     "def gen2():\n    yield from $seq\n    yield $a\n$n = list(gen2())",
     "counter = 0\ndef inc():\n    nonlocal counter\n    counter += 1\n    return counter\n$n = [inc(), inc(), counter]",
@@ -580,6 +681,17 @@ BLOCKS = (
     "$n = bool(x.sum() > 0)",
     "$n = x.tolist() if x.numel() < 8 else []",
     "$n = [t.sum() for t in x.unbind(0)] if x.dim() else []",
+    "list(itertools.product($iter, repeat=0))\n$n = next($iter, -1)",
+    "$n = []\nfor v in $iter:\n    $n.append(v)\n    if len($n) > 1:\n        break",
+    "$n = $a\ndef add(v):\n    return v + $n\n$n = $b\n$n2 = add(1)",
+    "def make(k):\n    def inner(v):\n        return v * k\n    return inner\n$n = [make(i)($a) for i in range(3)]",
+    "cell = [0]\ndef bump():\n    cell[0] += 1\n    return cell[0]\n$n = [bump(), bump(), cell[0]]",
+    "def risky(v):\n    try:\n        return 10 // v\n    except ZeroDivisionError:\n        return -1\n"
+    "    finally:\n        $list.append(v)\n$n = [risky($a), risky(0)]",
+    "try:\n    $n = int($s)\nexcept ValueError as exc:\n    $n = exc\n$n2 = str($n)",
+    "$n = None\ntry:\n    $n = $d[$key]\nexcept KeyError:\n    pass\nelse:\n    $n = [$n]\nfinally:\n    $n2 = $n",
+    "try:\n    try:\n        raise MyError($a)\n    finally:\n        $n = 'inner'\nexcept MyError as exc:\n"
+    "    $n2 = (exc.args, $n)",
 )
 TENSOR = (
     "x = x * $num",
@@ -615,13 +727,47 @@ KEYS = ("'a'", "'b'", "'k'", "'scale'", "'name'")
 LITERALS = ("'!'", "'_end'", "''", "'ab'")
 SECOND = {"b": "a", "g": "f"}
 SCENARIO_CALLS = 4
+CHANGES_OF_KIND = {
+    "box": "data[{key}].value = 7|data[{key}] = Box(9)",
+    "point": "data[{key}].x = -3|data[{key}].tags.append(1)",
+    "pair": "data[{key}] = data[{key}]._replace(left=5)",
+    "iter": "data[{key}] = iter([5, 6])",
+    "epochs": "data[{key}].epoch = 10",
+}
 MAX_SIZE = 1000
+ITERATORS = frozenset(
+    {
+        "list_iterator",
+        "tuple_iterator",
+        "str_ascii_iterator",
+        "range_iterator",
+        "list_reverseiterator",
+        "generator",
+        "map",
+        "filter",
+        "zip",
+        "enumerate",
+    }
+)
+
+
+class SourceValue:
+    """A value of make_data that the program builds with code, such as an object or an iterator."""
+
+    def __init__(self, text: str, kind: str):
+        self.text = text
+        self.kind = kind
+
+    def __repr__(self) -> str:
+        return self.text
 
 
 def _value_kinds(value) -> set[str]:
     if isinstance(value, types.FunctionType):
         return set()
-    kinds = {"any"}
+    if type(value).__name__ in ITERATORS:
+        return {"iter"}
+    kinds = set() if _holds_iterator(value) else {"any"}
     if isinstance(value, bool):
         kinds |= {"flag", "hashable"}
     elif type(value).__name__ == "Level":
@@ -661,6 +807,8 @@ def _value_kinds(value) -> set[str]:
         kinds |= {"box", "hashable"}
     elif type(value).__name__ == "Point":
         kinds.add("point")
+    elif type(value).__name__ == "Epochs":
+        kinds.add("epochs")
     return kinds
 
 
@@ -691,8 +839,15 @@ class PythonProgramBuilder:
             "pair": (r.randint(0, 3), r.choice(("p", "q"))),
             "tags": set(r.sample(range(10), r.randint(0, 4))),
             "raw": r.choice((b"ab", b"", b"xyz")),
+            "big": r.choice((2**63 - 1, -(2**63), 10**20, 2**31)),
+            "ratio": r.choice((-7.5, 0.1, 1e308, -0.0, 2.5)),
+            "box": SourceValue(f"Box({r.randint(-2, 5)})", "box"),
+            "point": SourceValue(f"Point({r.randint(-3, 3)}, {r.randint(-3, 3)})", "point"),
+            "couple": SourceValue(f"Pair({r.randint(0, 3)}, {r.choice(('p', 'q'))!r})", "pair"),
+            "stream": SourceValue(f"iter({[r.randint(0, 9) for _ in range(r.randint(0, 4))]})", "iter"),
+            "epochs": SourceValue(f"Epochs({r.randint(0, 2)})", "epochs"),
         }
-        keys = r.sample(sorted(pool), r.randint(3, len(pool)))
+        keys = r.sample(sorted(pool), r.randint(4, len(pool)))
         return {k: pool[k] for k in keys}
 
     def source(self, lines: list[str], ret: str, scenario: str) -> str:
@@ -831,6 +986,7 @@ class PythonProgramBuilder:
         if env is None:
             raise RuntimeError("bindings failed")
         self.env = env
+        envs = [env]
         for _ in range(r.randint(4, 14)):
             for _ in range(10):
                 saved = self.counter
@@ -840,15 +996,20 @@ class PythonProgramBuilder:
                     if env is not None:
                         self.lines.append(line)
                         self.env = env
+                        envs.append(env)
                         break
                 self.counter = saved
-        names = [n for n, v in self.env.items() if n.startswith("n") and _returnable(v)]
-        chosen = names[-3:] + r.sample(names[:-3], min(len(names[:-3]), 2))
-        ret = f"return x, ({', '.join(chosen)}{',' if len(chosen) == 1 else ''})"
+        ret = self.returned()
         self.changes = self.state_changes()
         source = self.source(self.lines, ret, self.scenario())
         if not self.scenario_runs(source):
             self.changes = []
+            source = self.source(self.lines, ret, self.scenario())
+        while len(envs) > 1 and not self.scenario_runs(source):
+            self.lines.pop()
+            envs.pop()
+            self.env = envs[-1]
+            ret = self.returned()
             source = self.source(self.lines, ret, self.scenario())
         configs = ["eager"]
         if r.random() < 0.15:
@@ -856,6 +1017,12 @@ class PythonProgramBuilder:
         if r.random() < 0.04:
             configs.append("inductor")
         return Program(source, f"python-{self.seed}", {"configs": configs, "family": "python", "devices": ["cpu"]})
+
+    def returned(self) -> str:
+        """Return the return statement of fn: x and up to five values of the body."""
+        names = [n for n, v in self.env.items() if n.startswith("n") and _returnable(v)]
+        chosen = names[-3:] + self.rng.sample(names[:-3], min(len(names[:-3]), 2))
+        return f"return x, ({', '.join(chosen)}{',' if len(chosen) == 1 else ''})"
 
     def state_changes(self) -> list[str]:
         """Pick the changes of Python state that the scenario applies between calls."""
@@ -873,6 +1040,7 @@ class PythonProgramBuilder:
         for key, value in self.data.items():
             if isinstance(value, list):
                 options += [f"data[{key!r}].append(4)", f"data[{key!r}] = data[{key!r}][1:]"]
+                options += [f"data[{key!r}].sort()", f"data[{key!r}].insert(0, 9)", f"data[{key!r}].reverse()"]
             elif isinstance(value, bool):
                 options.append(f"data[{key!r}] = not data[{key!r}]")
             elif isinstance(value, (int, float)):
@@ -880,20 +1048,18 @@ class PythonProgramBuilder:
             elif isinstance(value, str):
                 options.append(f"data[{key!r}] = data[{key!r}] + 'z'")
             elif isinstance(value, dict):
-                options += [f"data[{key!r}]['c'] = 1", f"data[{key!r}].pop('a', None)"]
+                options += [f"data[{key!r}]['c'] = 1", f"data[{key!r}].pop('a', None)", f"data[{key!r}].clear()"]
             elif isinstance(value, set):
-                options.append(f"data[{key!r}].add(42)")
+                options += [f"data[{key!r}].add(42)", f"data[{key!r}].clear()"]
+            elif isinstance(value, SourceValue):
+                options += CHANGES_OF_KIND[value.kind].format(key=repr(key)).split("|")
         if r.random() < 0.3:
             return []
         return r.sample(options, min(len(options), r.randint(1, 3)))
 
     def scenario_runs(self, source: str) -> bool:
-        """Return whether the full scenario runs eagerly."""
-        try:
-            _run_generated(source, lambda namespace, T: namespace["scenario"](lambda *a: namespace["fn"](*a), T))
-            return True
-        except Exception:
-            return False
+        """Return whether the full scenario runs uncompiled on the path of the check, observations included."""
+        return run_program(Program(source), "cpu").leaves is not None
 
 
 def _run_generated(source: str, call):
@@ -901,6 +1067,14 @@ def _run_generated(source: str, call):
     exec(compile(source, "<generator>", "exec"), namespace)
     torch.manual_seed(0)
     return call(namespace, TensorFactory("cpu"))
+
+
+def _holds_iterator(value, depth: int = 0) -> bool:
+    if type(value).__name__ in ITERATORS:
+        return True
+    if depth > 3 or not isinstance(value, (dict, list, tuple)):
+        return False
+    return any(_holds_iterator(item, depth + 1) for item in _elements_of(value))
 
 
 def _object_size(value) -> int:
@@ -943,6 +1117,7 @@ def _returnable(value, depth: int = 0) -> bool:
     if isinstance(value, dict):
         return all(_returnable(k, depth + 1) and _returnable(v, depth + 1) for k, v in value.items())
     if type(value).__name__ in (
+        "Epochs",
         "Box",
         "SubBox",
         "Point",

@@ -2,6 +2,7 @@ import pytest
 
 import torchparity.cli as cli
 from torchparity.cli import main
+from torchparity.generators import generate
 
 PROGRAM = "import torch\n\ndef fn(x):\n    return x + 1\n\ndef inputs(T):\n    return T.randn(3)\n"
 
@@ -118,3 +119,14 @@ def test_check_prints_each_skipped_configuration(capsys):
         }
     )
     assert "inductor-freezing" in capsys.readouterr().out
+
+
+def test_program_prints_the_program_of_a_seed_and_how_to_check_it(capsys):
+    assert main(["program", "--family", "tensor", "--seed", "3", "--device", "cuda"]) == 0
+    out, err = capsys.readouterr()
+    assert out == generate("tensor", 3, "cuda").source
+    assert "torchparity check FILE --device cuda --configs " in err
+
+
+def test_program_rejects_a_device_that_the_family_cannot_use(capsys):
+    assert "python" in usage_error(["program", "--family", "python", "--seed", "3", "--device", "cuda"], capsys)

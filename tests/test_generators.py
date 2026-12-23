@@ -1,3 +1,9 @@
+import hashlib
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 from torchparity.check_program import check_program, run_program
 from torchparity.compile_configs import resolve_configs
 from torchparity.generators import generate
@@ -31,3 +37,25 @@ def test_python_programs_agree_with_dynamo_on_most_seeds():
         for seed in range(20)
     ]
     assert statuses.count("ok") >= 15, statuses
+
+
+def test_a_new_process_with_another_hash_seed_generates_the_same_programs():
+    seeds = range(0, 600, 20)
+    script = (
+        "import hashlib, sys\n"
+        "from torchparity.generators import generate\n"
+        "for family in ('tensor', 'python'):\n"
+        f"    for seed in {list(seeds)}:\n"
+        "        print(hashlib.sha1(generate(family, seed, sys.argv[1]).source.encode()).hexdigest())\n"
+    )
+    env = {**os.environ, "PYTHONHASHSEED": "12345", "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
+    for device in ("cpu", "cuda"):
+        here = [
+            hashlib.sha1(generate(family, seed, device).source.encode()).hexdigest()
+            for family in ("tensor", "python")
+            for seed in seeds
+        ]
+        found = subprocess.run(
+            [sys.executable, "-c", script, device], env=env, capture_output=True, text=True, check=True
+        ).stdout.split()
+        assert found == here, device

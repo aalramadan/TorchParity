@@ -5,6 +5,8 @@ from typing import Any
 import torch
 
 SPECIAL_VALUES = (0.0, -0.0, 1.0, -1.0, 0.5, -2.5, math.inf, -math.inf, math.nan, 1e4, -3e3)
+# special: zeros of both signs, infinities, NaN, and extremes; limits: near the largest float or the integer limits.
+PROFILES = ("special", "subnormal", "limits", "negative_zero")
 
 
 class TensorFactory:
@@ -60,13 +62,28 @@ class TensorFactory:
         """Return a boolean tensor that is True with probability p."""
         return self.place(torch.rand(shape) < p)
 
-    def special(self, *shape: int, dtype: torch.dtype = torch.float32, p: float = 0.4, requires_grad: bool = False):
-        """Return normal values mixed with zeros of both signs, infinities, NaN, and extremes."""
-        values = torch.tensor(SPECIAL_VALUES, dtype=torch.float64)
-        picks = values[torch.randint(0, len(SPECIAL_VALUES), shape)]
-        chosen = torch.rand(shape) < p
-        base = torch.where(chosen, picks, torch.randn(shape).double())
-        return self.place(base.to(dtype), requires_grad)
+    def special(
+        self,
+        *shape: int,
+        dtype: torch.dtype = torch.float32,
+        p: float = 0.4,
+        requires_grad: bool = False,
+        profile: str = "special",
+    ):
+        """Return normal values or small integers mixed with the values of a profile in PROFILES."""
+        if profile not in PROFILES:
+            raise ValueError(f"unknown value profile {profile!r}; known: {', '.join(PROFILES)}")
+        if dtype.is_floating_point:
+            picks = _float_profile(profile, shape, dtype)
+            chosen = torch.rand(shape) < p
+            base = torch.randn(shape).double()
+        else:
+            info = torch.iinfo(dtype)
+            limits = (info.min, info.min + 1, info.max - 1, info.max, 0, 1, max(info.min, -1))
+            picks = torch.tensor(limits, dtype=torch.int64)[torch.randint(0, len(limits), shape)]
+            chosen = torch.rand(shape) < p
+            base = torch.randint(max(info.min, -4), 5, shape)
+        return self.place(torch.where(chosen, picks, base).to(dtype), requires_grad)
 
     def tensor(self, data, dtype: torch.dtype = torch.float32, requires_grad: bool = False):
         """Return a tensor with the given literal values."""
@@ -82,6 +99,20 @@ class TensorFactory:
     def snap(self, value):
         """Copy a value at this point of the scenario, tensors detached and cloned."""
         return snapshot(value)
+
+
+def _float_profile(profile: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+    info = torch.finfo(dtype)
+    if profile == "special":
+        values = torch.tensor(SPECIAL_VALUES, dtype=torch.float64)
+        return values[torch.randint(0, len(SPECIAL_VALUES), shape)]
+    signs = torch.where(torch.rand(shape) < 0.5, -1.0, 1.0).double()
+    if profile == "subnormal":
+        return signs * torch.rand(shape).double() * info.tiny
+    if profile == "limits":
+        # A quarter to a half of the largest value, so that one doubling still fits the dtype.
+        return signs * (0.25 + torch.rand(shape).double() / 4) * info.max
+    return signs * 0.0
 
 
 def snapshot(value, _active: frozenset = frozenset()):
