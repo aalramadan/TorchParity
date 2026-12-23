@@ -24,7 +24,9 @@ def test_signatures_label_each_hand_labeled_finding_of_two_runs_and_swallow_none
 def test_every_found_bug_has_a_unique_id_a_title_and_a_probe():
     assert len({bug.id for bug in FOUND_BUGS}) == len(FOUND_BUGS) == 15
     assert all(bug.title and "def " in bug.probe for bug in FOUND_BUGS)
-    assert [bug.issue for bug in FOUND_BUGS if bug.issue] == ["https://github.com/pytorch/pytorch/issues/197093"]
+    issues = [bug.issue for bug in FOUND_BUGS if bug.issue]
+    assert len(set(issues)) == len(issues) == 13
+    assert all(issue.startswith("https://github.com/pytorch/pytorch/issues/") for issue in issues)
 
 
 @pytest.mark.parametrize("bug", [b for b in FOUND_BUGS if b.config == "eager"], ids=lambda b: b.id)

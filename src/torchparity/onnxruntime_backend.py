@@ -1,11 +1,12 @@
 import torch
-from functorch.compile import make_boxed_func
+from functorch.compile import make_boxed_func  # pyright: ignore[reportPrivateImportUsage]
 from torch._dynamo.backends.common import aot_autograd
 
 
 def _export_to_onnxruntime(graph, example_inputs):
     """Export one functional graph to ONNX and return a function that runs the model in ONNX Runtime."""
     program = torch.onnx.export(graph, tuple(example_inputs), dynamo=True, verbose=False)
+    assert program is not None
 
     def run(*args):
         return list(program(*args))

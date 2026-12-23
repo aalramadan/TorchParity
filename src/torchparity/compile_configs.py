@@ -3,6 +3,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
+from typing import Any
 
 import torch
 from torch._dynamo import compiled_autograd
@@ -18,7 +19,7 @@ class Config:
     backend: str | Callable = "inductor"
     mode: str | None = None
     dynamic: bool | None = None
-    options: tuple[tuple[str, object], ...] = field(default_factory=tuple)
+    options: tuple[tuple[str, Any], ...] = field(default_factory=tuple)
     cuda_only: bool = False
     inference: bool = False
     cpu_only: bool = False

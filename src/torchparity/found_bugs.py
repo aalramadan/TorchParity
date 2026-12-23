@@ -151,7 +151,7 @@ FOUND_BUGS = (
     FoundBug(
         "format-spec",
         "format(value, spec) returns str(value) and drops the spec",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209555",
         "eager",
         """import torch
 
@@ -167,7 +167,7 @@ def inputs(T):
     FoundBug(
         "set-order",
         "Iterating over a set follows insertion order where CPython follows hash order",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209556",
         "eager",
         """import torch
 
@@ -184,7 +184,7 @@ def inputs(T):
     FoundBug(
         "protocol-new-object",
         "isinstance with a runtime_checkable Protocol and vars() miss the attributes of an object made inside fn",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209557",
         "eager",
         """import typing
 
@@ -210,7 +210,7 @@ def inputs(T):
     FoundBug(
         "max-int-float",
         "max and min of an int and a float return a float once the ints are dynamic",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209559",
         "eager",
         """import torch
 
@@ -227,7 +227,7 @@ def scenario(f, T):
     FoundBug(
         "fstring-stale",
         "An f-string of a list shows its contents from before a pop on the second call",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209561",
         "eager",
         """import torch
 
@@ -246,7 +246,7 @@ def scenario(f, T):
     FoundBug(
         "set-of-new-objects",
         "A set of objects made inside fn calls __hash__ before their attributes exist",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209562",
         "eager",
         """import torch
 
@@ -272,7 +272,7 @@ def inputs(T):
     FoundBug(
         "pow-intenum",
         "pow with an IntEnum base and a modulus raises RecursionError",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209581",
         "eager",
         """import enum
 
@@ -314,7 +314,7 @@ def scenario(f, T):
     FoundBug(
         "bf16-round-trip",
         "Inductor drops an explicit float32 to bfloat16 to float32 round trip",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209574",
         "inductor",
         """import torch
 
@@ -329,7 +329,7 @@ def inputs(T):
     FoundBug(
         "popitem-second-call",
         "dict.popitem on an input dict has no effect on the second call",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209575",
         "eager",
         """import torch
 
@@ -351,7 +351,7 @@ def scenario(f, T):
     FoundBug(
         "max-int-tensor",
         "max and the in operator over an int and 0-d tensors return a tensor in place of the Python value",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209576",
         "eager",
         """import torch
 
@@ -367,7 +367,7 @@ def inputs(T):
     FoundBug(
         "div-one-alias",
         "Under Inductor, y = x / 1 follows a later x.transpose_() and returns the transposed shape",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209577",
         "inductor",
         """import torch
 
@@ -384,7 +384,7 @@ def inputs(T):
     FoundBug(
         "strided-flatten-dynamic",
         "With dynamic shapes, flatten of a strided input after add_ reads elements outside the view",
-        "",
+        "https://github.com/pytorch/pytorch/issues/209578",
         "inductor-dynamic",
         """import torch
 
