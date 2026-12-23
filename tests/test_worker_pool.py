@@ -1,4 +1,8 @@
+import os
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 import torch
@@ -311,3 +315,78 @@ def test_pool_workers_compile_without_a_process_pool_of_inductor(tmp_path, monke
         assert run(pool, [COMPILE_THREADS]) == ["ok"]
     finally:
         pool.close()
+
+
+HANG_WITH_CHILD = """import subprocess
+import time
+import torch
+
+def fn(x):
+    return x + 1
+
+def inputs(T):
+    child = subprocess.Popen(["sleep", "120"])
+    open({marker!r}, "w").write(str(child.pid))
+    time.sleep(120)
+"""
+
+
+def gone(pid, seconds=10.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        # A killed child stays a zombie until its parent, init here, reaps it.
+        if Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z":
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def test_a_hung_check_and_the_processes_it_started_end_with_its_timeout(tmp_path):
+    marker = tmp_path / "child.pid"
+    pool = WorkerPool(1, tmp_path / "pool", timeout=8)
+    try:
+        assert run(pool, [HANG_WITH_CHILD.replace("{marker!r}", repr(str(marker)))], timeout=8) == ["timeout"]
+    finally:
+        pool.close()
+    assert gone(int(marker.read_text()))
+
+
+def test_a_hung_worker_ends_when_the_process_of_the_pool_is_killed(tmp_path):
+    pids = tmp_path / "pids"
+    script = (
+        "import sys\nfrom pathlib import Path\nfrom torchparity.worker_pool import WorkerPool\n"
+        "pool = WorkerPool(1, Path(sys.argv[1]), timeout=120)\n"
+        "Path(sys.argv[2]).write_text(str(pool.workers[0].process.pid))\n"
+        "job = {'id': 0, 'source': sys.argv[3], 'device': 'cpu', 'configs': ['eager']}\n"
+        "pool.run(iter([job]), print)\n"
+    )
+    owner = subprocess.Popen([sys.executable, "-c", script, str(tmp_path / "pool"), str(pids), HANG])
+    try:
+        end = time.time() + 60
+        while not pids.exists() and time.time() < end:
+            time.sleep(0.2)
+        worker = int(pids.read_text())
+        # The worker hangs in the job once it has loaded the program.
+        while not (tmp_path / "pool" / "w0" / "current.py").exists() and time.time() < end:
+            time.sleep(0.2)
+    finally:
+        owner.kill()
+        owner.wait()
+    assert gone(worker)
+
+
+def test_the_pool_keeps_only_the_inductor_caches_of_its_workers_and_removes_them_at_the_end(tmp_path):
+    pool = WorkerPool(1, tmp_path, timeout=120, recycle=1)
+    jobs = [{"id": i, "source": OK, "device": "cpu", "configs": ["inductor"]} for i in range(3)]
+    results = []
+    try:
+        pool.run(iter(jobs), results.append)
+        assert [r["verdict"]["status"] for r in results] == ["ok", "ok", "ok"]
+        assert set((tmp_path / "inductor-cache").iterdir()) <= {pool.workers[0].cache}
+    finally:
+        pool.close()
+    assert not (tmp_path / "inductor-cache").exists()

@@ -1,4 +1,5 @@
 import os
+import signal
 import tempfile
 import threading
 import time
@@ -66,7 +67,13 @@ def restore_torch_settings(saved: dict) -> None:
 
 
 def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
-    """Answer check jobs from the parent process until it sends None."""
+    """Answer check jobs from the parent process until it sends None.
+
+    The worker leads a process group of its own, which the pool kills with the processes that a program
+    started; the group also ends when the parent dies, even while a program hangs.
+    """
+    os.setpgrp()
+    threading.Thread(target=_end_with_parent, args=(os.getppid(),), daemon=True).start()
     folder_path = Path(folder)
     folder_path.mkdir(parents=True, exist_ok=True)
     Path(tmp).mkdir(exist_ok=True)
@@ -98,6 +105,12 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
         conn.send(result)
         if result["recycle"]:
             return
+
+
+def _end_with_parent(parent: int) -> None:
+    while os.getppid() == parent:
+        time.sleep(1.0)
+    os.killpg(0, signal.SIGKILL)
 
 
 def _environment_failure(verdict: dict) -> str | None:
