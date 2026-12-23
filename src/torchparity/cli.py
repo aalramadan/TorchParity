@@ -7,8 +7,6 @@ import time
 from collections import Counter
 from pathlib import Path
 
-import torch
-
 from torchparity.child_check import resolve_builds
 from torchparity.compile_configs import CONFIGS, resolve_configs
 from torchparity.finding_report import SCRIPT, write_report
@@ -16,6 +14,7 @@ from torchparity.findings import PER_GROUP, complete_reductions, group_findings,
 from torchparity.found_bugs import FOUND_BUGS, PRESENT, probe_states
 from torchparity.fuzz import FAMILY_DEVICES, campaign, family_devices, save_result
 from torchparity.generators import generate
+from torchparity.preflight import DEVICES, requested_devices
 from torchparity.run_folder import RunBusy, build_note, latest_records, lock_run, read_results
 from torchparity.validation import print_validation, validate
 from torchparity.worker_pool import WorkerPool
@@ -92,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     check.add_argument("program", type=Path)
-    check.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
+    check.add_argument("--device", default="cpu", choices=tuple(DEVICES))
     check.add_argument("--configs", default="aot_eager,inductor", help=f"comma-separated, from: {', '.join(CONFIGS)}")
     check.add_argument(
         "--invalid-inputs",
@@ -107,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     program.add_argument("--family", choices=("tensor", "python"), required=True, help="the family of programs")
     program.add_argument("--seed", type=int, required=True, help="the seed, as in results.jsonl")
     program.add_argument(
-        "--device", choices=("cpu", "cuda"), default="cpu", help="the device that the seed ran on (default cpu)"
+        "--device", choices=tuple(DEVICES), default="cpu", help="the device that the seed ran on (default cpu)"
     )
 
     summary = sub.add_parser("summary", help="count the outcomes of a fuzzing run")
@@ -165,16 +164,7 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
     if args.command == "run":
         return run_all(parser, args)
     if args.command == "fuzz":
-        requested = tuple(d for d in args.devices.split(",") if d)
-        unknown = [d for d in requested if d not in ("cpu", "cuda")]
-        if unknown:
-            parser.error(f"unknown devices: {', '.join(unknown)}; known: cpu, cuda")
-        available = tuple(d for d in requested if d != "cuda" or torch.cuda.is_available())
-        if not available:
-            parser.error("none of the requested devices is available")
-        devices = family_devices(args.family, available)
-        if not devices:
-            parser.error(f"the {args.family} family runs only on {', '.join(FAMILY_DEVICES[args.family])}")
+        devices = checked_devices(parser, args.devices, args.family)
         configs = tuple(c for c in args.configs.split(",") if c)
         unknown = [c for c in configs if c not in CONFIGS]
         if unknown:
@@ -208,8 +198,8 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             parser.error(str(exc))
         if not configs:
             parser.error(f"none of the configurations {', '.join(names)} runs on {args.device}")
-        if args.device == "cuda" and not torch.cuda.is_available():
-            parser.error("--device cuda needs a GPU that PyTorch can use")
+        if not DEVICES[args.device]():
+            parser.error(f"--device {args.device} is not available to PyTorch on this machine")
         result = check_file(args.program, args.device, [c.name for c in configs], args.invalid_inputs, args.timeout)
         verdict = result["verdict"]
         if args.json:
@@ -257,12 +247,26 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             builds = {name: build["paths"] for name, build in resolve_builds(args.build).items()}
         except ValueError as exc:
             parser.error(str(exc))
-        devices = tuple(args.devices.split(",")) if args.devices else None
+        devices = checked_devices(parser, args.devices) if args.devices else None
         with lock_run(args.run, "triage"):
             triage_groups(args.run, min(args.workers, 4), builds, devices=devices)
         print(f"saved triage.json in the first folder of each group and {args.run / 'groups.json'}")
         return 0
     return 2
+
+
+def checked_devices(parser: argparse.ArgumentParser, text: str, family: str | None = None) -> tuple[str, ...]:
+    """Return the available devices of a --devices value that a family can use, or end with a usage error."""
+    try:
+        devices = requested_devices(text)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if family is None:
+        return devices
+    usable = family_devices(family, devices)
+    if not usable:
+        parser.error(f"the {family} family runs only on {', '.join(FAMILY_DEVICES[family])}")
+    return usable
 
 
 def program_problem(path: Path) -> str | None:
@@ -342,10 +346,7 @@ def _count(number: int, noun: str) -> str:
 
 def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     """Fuzz, reduce, group, and triage with other builds, then name the command that writes each new report."""
-    available = tuple(d for d in args.devices.split(",") if d and (d != "cuda" or torch.cuda.is_available()))
-    devices = family_devices(args.family, available)
-    if not devices:
-        parser.error(f"the {args.family} family runs only on {', '.join(FAMILY_DEVICES[args.family])}")
+    devices = checked_devices(parser, args.devices, args.family)
     try:
         builds = {name: build["paths"] for name, build in resolve_builds(args.build).items()}
     except ValueError as exc:

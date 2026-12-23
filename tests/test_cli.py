@@ -5,6 +5,7 @@ import pytest
 import torch
 
 import torchparity.cli as cli
+from torchparity import preflight
 from torchparity.cli import main
 from torchparity.findings import finding_folders
 from torchparity.found_bugs import FOUND_BUGS
@@ -69,14 +70,43 @@ def test_fuzz_rejects_an_unknown_device(tmp_path, calls, capsys):
     assert calls == []
 
 
+@pytest.mark.parametrize("command", ["fuzz", "run"])
+def test_fuzz_and_run_reject_an_unknown_device_with_exit_code_2(command, tmp_path, calls, capsys):
+    error = usage_error([command, "--out", str(tmp_path), "--devices", "tpu"], capsys)
+    assert "unknown devices: tpu; known: cpu, cuda" in error
+    assert calls == []
+
+
+def test_triage_rejects_an_unknown_device_with_exit_code_2(tmp_path, calls, capsys):
+    (tmp_path / "results.jsonl").write_text("")
+    assert "unknown devices: tpu" in usage_error(["triage", str(tmp_path), "--devices", "tpu"], capsys)
+    assert calls == []
+
+
+def test_run_rejects_a_gpu_that_pytorch_cannot_use(tmp_path, calls, capsys, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert "none of the requested devices is available" in usage_error(
+        ["run", "--out", str(tmp_path), "--devices", "cuda"], capsys
+    )
+    assert calls == []
+
+
+def test_a_device_added_to_the_device_table_is_accepted_by_every_command(tmp_path, calls, monkeypatch):
+    monkeypatch.setitem(preflight.DEVICES, "tpu", lambda: True)
+    assert main(["fuzz", "--out", str(tmp_path / "fuzz"), "--devices", "tpu"]) == 0
+    assert calls[0][1][4] == ("tpu",)
+    (tmp_path / "results.jsonl").write_text("")
+    assert main(["triage", str(tmp_path), "--devices", "cpu,tpu"]) == 0
+
+
 def test_fuzz_rejects_devices_that_the_family_cannot_use(tmp_path, calls, capsys, monkeypatch):
-    monkeypatch.setattr(cli.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     assert "python" in usage_error(["fuzz", "--family", "python", "--out", str(tmp_path), "--devices", "cuda"], capsys)
     assert calls == []
 
 
 def test_fuzz_passes_the_devices_that_the_family_can_use(tmp_path, calls, monkeypatch):
-    monkeypatch.setattr(cli.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     assert main(["fuzz", "--family", "python", "--out", str(tmp_path), "--devices", "cpu,cuda"]) == 0
     assert calls[0][1][4] == ("cpu",)
 
@@ -94,7 +124,7 @@ def test_fuzz_rejects_an_unknown_configuration(tmp_path, calls, capsys):
 
 
 def test_fuzz_rejects_configurations_that_no_requested_device_runs(tmp_path, calls, capsys, monkeypatch):
-    monkeypatch.setattr(cli.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     argv = ["fuzz", "--out", str(tmp_path), "--devices", "cuda", "--configs", "openvino"]
     assert "openvino" in usage_error(argv, capsys)
     assert calls == []
