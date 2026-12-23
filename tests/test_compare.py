@@ -296,3 +296,11 @@ def test_float16_nextafter_that_returns_its_input_is_flagged_by_the_sign_of_zero
     eager = torch.nextafter(x, torch.zeros_like(x))
     found = compare_tensor("out", snap(eager), snap(x), snap(eager.double()))
     assert found is not None and found.kind == "signed-zero"
+
+
+def test_strings_that_differ_in_memory_addresses_only_are_equal():
+    uncompiled = "('stream', <list_iterator object at 0x70488e4c4340>)"
+    compiled = "('stream', <list_iterator object at 0x7047e1848670>)"
+    assert not compare_runs(flatten([uncompiled]), flatten([compiled]), None)
+    assert compare_runs(flatten([uncompiled + "a"]), flatten([compiled + "b"]), None)
+    assert compare_runs(flatten(["Point(x=3)"]), flatten(["<str object at 0x7047e1848670>"]), None)

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import torch
 
 from torchparity.tensor_inputs import TensorSnapshot
-from torchparity.value_paths import Leaf
+from torchparity.value_paths import Leaf, normalize_repr
 
 ULPS = 12.0
 SPREAD = 3.0
@@ -107,6 +107,9 @@ def compare_leaf(e: Leaf, c: Leaf, r: Leaf | None, values: bool = True) -> Misma
             f"compiled {type(c.value).__qualname__} {_leaf_summary(c)}",
         )
     if e.value != c.value:
+        # str() of an iterator holds its memory address, which differs in every run.
+        if isinstance(e.value, str) and normalize_repr(e.value) == normalize_repr(c.value):
+            return None
         return Mismatch(e.path, "python", "gross", f"uncompiled {_leaf_summary(e)}, compiled {_leaf_summary(c)}")
     return None
 
