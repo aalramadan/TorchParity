@@ -52,7 +52,8 @@ KEY_VARIABLES = (
     "PATH",
     TPU_TOPOLOGY_VARIABLE,
 )
-TRIVIAL = "def trivial(x):\n    return (x @ x.t()).sin() + 1\n"
+# TVM translates no Tensor.t(), therefore the product takes the square input twice.
+TRIVIAL = "def trivial(x):\n    return (x @ x).sin() + 1\n"
 MISSING_PIECES = (
     ("Python.h", "the header files of Python (Python.h): install python3-dev, or put the folder of Python.h on CPATH"),
     ("CUDA_HOME", "CUDA_HOME, the folder of the CUDA toolkit, such as /usr/local/cuda"),

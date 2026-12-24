@@ -16,6 +16,7 @@ from torchparity.preflight import (
     toolchain,
 )
 
+COMPILER_PACKAGES = {"openvino": "openvino", "onnxruntime": "onnxruntime", "tvm": "tvm", "iree": "iree"}
 HIDDEN_PACKAGE = 'raise ImportError("hidden for a test")\n'
 BROKEN_TORCHAX = "raise AttributeError(\"The underlying op of 'aten.prod' has no overload name 'dim_Dimname'\")\n"
 PYPROJECT = Path(__file__).parents[1] / "pyproject.toml"
@@ -107,6 +108,11 @@ def test_failed_pairs_name_a_hidden_package_and_pass_a_configuration_that_needs_
     failures = failed_pairs(["cpu:aot_eager", "cpu:openvino"])
     assert list(failures) == ["cpu:openvino"]
     assert "the package of openvino" in problem_line("cpu:openvino", failures["cpu:openvino"])
+
+
+def test_every_installed_compiler_translates_the_trivial_program():
+    keys = [f"cpu:{name}" for name, package in COMPILER_PACKAGES.items() if importlib.util.find_spec(package)]
+    assert failed_pairs(keys) == {}
 
 
 def test_sampled_leaves_out_only_the_pairs_that_the_preflight_of_the_run_named(monkeypatch):
