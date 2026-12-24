@@ -1,9 +1,11 @@
+import importlib.util
 import os
 import random
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -126,6 +128,18 @@ CONFIGS = {
         Config("torchtpu", backend="tpu", dynamic=False, tpu_only=True, own_random=True),
     )
 }
+
+
+def _halide_schedulers() -> Path | None:
+    """Return the folder of the installed halide package that holds its schedulers."""
+    package = importlib.util.find_spec("halide")
+    folders = package.submodule_search_locations or () if package else ()
+    return next((file.parent for f in folders for file in Path(f).glob("lib*/libautoschedule_*.so")), None)
+
+
+# Inductor finds the schedulers of Halide 22 through this variable alone.
+if schedulers := _halide_schedulers():
+    os.environ.setdefault("HALIDE_LIB", str(schedulers))
 # A check on a TPU runs TorchTPU there where its configurations name it, and torchax for any other configuration.
 ON_TPU = {
     "torchax": replace(CONFIGS["torchax"], options=(("platform", "tpu"),)),

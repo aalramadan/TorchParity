@@ -145,6 +145,20 @@ def test_halide_generates_the_kernels_of_inductor():
     assert dict(config.options) == {"cpu_backend": "halide", "cuda_backend": "halide"}
 
 
+def test_inductor_learns_where_the_halide_package_keeps_its_schedulers(tmp_path):
+    library = tmp_path / "halide" / "lib64"
+    library.mkdir(parents=True)
+    (tmp_path / "halide" / "__init__.py").touch()
+    (library / "libautoschedule_adams2019.so").touch()
+    code = "import os, torchparity.compile_configs; print(os.environ['HALIDE_LIB'])"
+    paths = [str(tmp_path), *sys.path]
+    for chosen, expected in ((None, str(library)), ("/opt/halide", "/opt/halide")):
+        env = {k: v for k, v in os.environ.items() if k != "HALIDE_LIB"} | {"PYTHONPATH": os.pathsep.join(paths)}
+        env |= {"HALIDE_LIB": chosen} if chosen else {}
+        run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)
+        assert run.stdout.strip() == expected, run.stderr
+
+
 def test_fuzzing_adds_compiled_autograd_to_a_small_share_of_programs():
     names = ["aot_eager", "inductor"]
     added = [seed for seed in range(4000) if sampled_configs(names, seed) != names]
