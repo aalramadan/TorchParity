@@ -83,8 +83,11 @@ def title(stage: str, target: Target, source: str, difference: dict | None) -> s
     uncompiled, _, compiled = types.partition("/")
     if compiled and uncompiled != compiled:
         return f"[{stage}] {what} is {compiled} when compiled and {uncompiled} uncompiled"
-    noun = {"value": "values", "nonfinite": "NaN or infinite values", "python": "value"}.get(target.kind, target.kind)
-    return f"[{stage}] {what} gives a different {noun} when compiled"
+    if target.kind in ("value", "nonfinite"):
+        noun = "different values" if target.kind == "value" else "different NaN or infinite values"
+    else:
+        noun = "a different value" if target.kind == "python" else f"a different {target.kind}"
+    return f"[{stage}] {what} gives {noun} when compiled"
 
 
 def build_results(source: str, target: Target, script: Path, builds: dict[str, dict]) -> list[tuple[str, str, str]]:

@@ -161,3 +161,12 @@ def test_title_names_the_stage_the_call_and_the_two_types():
     target = Target("eager", "cpu", "type", True, "[0]", "int/float")
     difference = {"path": "[0][0][0]", "kind": "type", "detail": "uncompiled 2, compiled 2.0"}
     assert title("Dynamo", target, PYTHON, difference) == "[Dynamo] `float` is float when compiled and int uncompiled"
+
+
+def test_the_title_of_a_value_or_shape_difference_reads_as_a_sentence():
+    source = "import torch\n\ndef fn(a0):\n    return (torch.sin(a0),)\n"
+    ends = {"value": "different values", "nonfinite": "different NaN or infinite values", "shape": "a different shape"}
+    for kind, end in ends.items():
+        difference = {"path": "[0]['out'][0]", "kind": kind, "severity": "gross", "detail": "d"}
+        target = Target("inductor", "cpu", kind, True, "out", "")
+        assert title("Inductor", target, source, difference) == f"[Inductor] `sin` gives {end} when compiled"
