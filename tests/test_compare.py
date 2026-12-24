@@ -74,6 +74,19 @@ def test_eager_overflow_with_finite_reference_is_not_flagged():
     assert compare_tensor("out", snap(eager), snap(compiled), snap(reference)) is None
 
 
+def test_a_value_that_replaces_an_overflow_of_the_dtype_is_flagged():
+    for dtype, large in ((torch.float32, 1e60), (torch.float16, 9e4), (torch.bfloat16, 1e39)):
+        eager = torch.tensor([math.inf, 1.0], dtype=dtype)
+        reference = snap(torch.tensor([large, 1.0], dtype=torch.float64))
+        for wrong in (3.0, -math.inf, math.nan):
+            found = compare_tensor("out", snap(eager), snap(torch.tensor([wrong, 1.0], dtype=dtype)), reference)
+            assert found is not None and found.kind == "nonfinite", (dtype, wrong)
+    largest = torch.finfo(torch.float16).max
+    eager = torch.tensor([math.inf, 1.0], dtype=torch.float16)
+    reference = snap(torch.tensor([largest + 20, 1.0], dtype=torch.float64))
+    assert compare_tensor("out", snap(eager), snap(torch.tensor([largest, 1.0]).half()), reference) is None
+
+
 def test_integer_difference_counts_only_when_reference_agrees_with_eager():
     eager = torch.tensor([0, 1, 2])
     compiled = torch.tensor([0, 2, 2])
@@ -380,6 +393,29 @@ def test_a_far_element_near_the_uncompiled_value_passes_on_the_unit_floor():
     assert compare_tensor("out", snap(eager), snap(gross), snap(reference)) is not None
 
 
+def test_a_difference_of_cancelled_terms_passes_within_the_noise_of_the_uncompiled_run():
+    # exp(x) - 1 - expm1(x), where float64 leaves 1e-17 and float32 leaves a few steps at 1 or nothing.
+    reference = torch.tensor([3e-17, -5e-17, 0.0, 1e-17, 2e-17, 4e-17], dtype=torch.float64)
+    eager = torch.tensor([1.2e-7, -2.4e-7, 0.0, 0.0, 0.0, 0.0])
+    compiled = torch.tensor([0.0, -1.2e-7, 1.2e-7, 2.4e-7, 0.0, -1.2e-7])
+    assert compare_tensor("out", snap(eager), snap(compiled), snap(reference)) is None
+    compiled[3] = 1e-4
+    assert compare_tensor("out", snap(eager), snap(compiled), snap(reference)) is not None
+
+
+def test_a_few_noisy_elements_near_zero_allow_the_same_noise_at_their_neighbors():
+    # The diagonal of cdist(x, x), which the square root of a rounding error fills.
+    reference = 1 + torch.rand(900, generator=torch.Generator().manual_seed(0), dtype=torch.float64)
+    reference[:30] = 0
+    eager = reference.float()
+    eager[:4] = 7e-4
+    compiled = reference.float()
+    compiled[4:8] = 5e-4
+    assert compare_tensor("out", snap(eager), snap(compiled), snap(reference)) is None
+    compiled[8] = 0.1
+    assert compare_tensor("out", snap(eager), snap(compiled), snap(reference)) is not None
+
+
 FIELDS = ("path", "kind", "severity", "detail", "dtype", "count", "total", "index")
 FIELDS += ("uncompiled", "compiled", "float64", "error", "allowed")
 
@@ -514,6 +550,4 @@ def test_the_labeled_cases_hold_the_known_misses_false_alarms_and_found_bugs():
     named |= {"float64-sign-flip-beside-5e307", "float32-erf-of-small-arguments", "float64-remainder-near-1e17"}
     assert named <= names
     assert sum(name.startswith("found-bug-") for name in names) >= 11
-    assert [case["name"] for case in CASES if case["truth"] != case["expected"]] == [
-        "float32-sum-cancelled-to-rounding-noise"
-    ]
+    assert not [case["name"] for case in CASES if case["truth"] != case["expected"]]
