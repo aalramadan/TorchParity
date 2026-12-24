@@ -1,5 +1,6 @@
 import copy
 import math
+from collections import deque
 from collections.abc import Iterator
 from typing import Any
 
@@ -10,6 +11,8 @@ SPECIAL_VALUES = (0.0, -0.0, 1.0, -1.0, 0.5, -2.5, math.inf, -math.inf, math.nan
 PROFILES = ("special", "subnormal", "limits", "negative_zero")
 # A check on a TPU compares the uncompiled run on the CPU with torchax on the TPU, which takes CPU tensors.
 TENSOR_DEVICES = {"tpu": "cpu"}
+# A step of a 16-bit dtype is so coarse that its movement would hide wrong values.
+NUDGED = (torch.float32, torch.float64, torch.complex64, torch.complex128)
 
 
 def tensor_device(device: str) -> str:
@@ -23,11 +26,13 @@ class TensorFactory:
     Every run of a program draws the same values. A run of the float64 reference
     receives each floating tensor converted to float64 after its values are drawn
     in the requested dtype, therefore the reference starts from identical numbers.
+    With a nudge, a seed, each value of a dtype in NUDGED moves by one step up or down.
     """
 
-    def __init__(self, device: str = "cpu", reference: bool = False):
+    def __init__(self, device: str = "cpu", reference: bool = False, nudge: int | None = None):
         self.device = tensor_device(device)
         self.reference = reference
+        self.steps = None if nudge is None else torch.Generator().manual_seed(nudge)
 
     def dtype(self, dtype: torch.dtype) -> torch.dtype:
         """Return the dtype that this run uses in place of the requested dtype."""
@@ -41,6 +46,9 @@ class TensorFactory:
 
     def place(self, tensor: torch.Tensor, requires_grad: bool = False) -> torch.Tensor:
         """Move a CPU tensor to the run's device and dtype."""
+        if self.steps is not None and tensor.dtype in NUDGED:
+            up = torch.rand(tensor.shape, generator=self.steps) < 0.5
+            tensor = tensor * (1 + torch.where(up, 1.0, -1.0).double() * torch.finfo(tensor.dtype).eps).to(tensor.dtype)
         tensor = tensor.to(device=self.device, dtype=self.dtype(tensor.dtype))
         if requires_grad:
             tensor.requires_grad_()
@@ -164,6 +172,8 @@ def snapshot(value, _active: frozenset = frozenset()):
             return type(value)(items)
         except Exception:
             return items
+    if type(value) is deque:
+        return deque((snapshot(v, active) for v in value), value.maxlen)
     if type(value) is dict:
         return {k: snapshot(v, active) for k, v in value.items()}
     if isinstance(value, dict):

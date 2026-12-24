@@ -332,8 +332,8 @@ def test_random_programs_skip_configurations_that_draw_other_numbers():
 
 
 def test_a_check_that_compiles_no_configuration_is_not_compiled():
-    verdict = check_program(Program(RANDOM), "cpu", resolve_configs(["aot_eager"], "cpu"))
-    assert verdict.status == "not-compiled" and verdict.skipped[0]["config"] == "aot_eager"
+    verdict = check_program(Program(RANDOM), "cpu", resolve_configs(["aot_eager_decomp_partition"], "cpu"))
+    assert verdict.status == "not-compiled" and verdict.skipped[0]["config"] == "aot_eager_decomp_partition"
     assert check_program(Program(VIEWS), "cpu", []).status == "not-compiled"
 
 
@@ -772,3 +772,179 @@ def test_program_without_a_difference_skips_the_repeat_of_the_uncompiled_run(mon
     monkeypatch.setattr(checking, "run_program", counted)
     assert check_program(Program(VIEWS), "cpu", resolve_configs(["eager"], "cpu")).status == "ok"
     assert kinds == ["uncompiled", "float64", "compiled"]
+
+
+RANDOM_NUMBER = """
+import torch
+
+def fn(x):
+    return x + 1, torch.rand(3).sum().item(), int(torch.randint(0, 10**6, (1,)))
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def redrawing_backend(gm, example_inputs):
+    def run(*args):
+        torch.rand(5)
+        return gm(*args)
+
+    return run
+
+
+def test_numbers_drawn_by_a_compiler_with_its_own_random_numbers_are_not_compared():
+    drawn = Config("own", backend=redrawing_backend, own_random=True)
+    assert check_program(Program(RANDOM_NUMBER), "cpu", [drawn]).status == "ok"
+
+
+RANDOM_FORMAT = """
+import torch
+
+def fn(x):
+    return x + torch.rand(3), torch.compiler.is_compiling()
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def test_a_random_program_runs_under_the_stages_that_draw_as_the_uncompiled_run_does():
+    names = ["eager", "aot_eager", "aot_eager_decomp_partition"]
+    verdict = check_program(Program(RANDOM_FORMAT), "cpu", resolve_configs(names, "cpu"))
+    assert [(f["config"], f["mismatches"][0]["path"]) for f in verdict.findings] == [
+        ("eager", "[0]['out'][1]"),
+        ("aot_eager", "[0]['out'][1]"),
+    ]
+    assert [s["config"] for s in verdict.skipped] == ["aot_eager_decomp_partition"]
+
+
+WRITES_TO_A_LEAF = """
+import torch
+
+def fn(x):
+    x.add_(1)
+    return x * 2
+
+def inputs(T):
+    return (T.randn(3, requires_grad=True),)
+"""
+
+
+def test_a_program_that_raises_only_with_grad_is_no_finding_of_an_inference_configuration():
+    without_grad = Config("frozen", backend="eager", inference=True)
+    verdict = check_program(Program(WRITES_TO_A_LEAF), "cpu", [without_grad], invalid_inputs=True)
+    assert verdict.status == "invalid" and not verdict.findings
+    assert [s["config"] for s in verdict.skipped] == ["frozen"]
+
+
+INDEX_ERROR = """
+import torch
+
+def fn(x):
+    y = x + 1
+    return y[7]
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def test_the_trace_that_dynamo_appends_to_a_message_is_no_other_exception():
+    assert check_program(Program(INDEX_ERROR), "cpu", resolve_configs(["eager"], "cpu")).status == "invalid"
+
+
+UNINITIALIZED = """
+import torch
+
+def fn(x):
+    return x + 1, torch.empty(9_000_000)[:3] + 0
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def nine_backend(gm, example_inputs):
+    def run(*args):
+        first, second = gm(*args)
+        return [first, torch.full_like(second, 9.0)]
+
+    return run
+
+
+def test_a_program_that_returns_uninitialized_memory_is_nondeterministic():
+    # The system hands out blocks of this size filled with zeros, therefore two plain runs agree.
+    verdict = check_program(Program(UNINITIALIZED), "cpu", [Config("nine", backend=nine_backend)])
+    assert verdict.status == "nondeterministic", verdict.findings
+
+
+CANCELLED_FLOAT64 = """
+import torch
+
+def fn(x):
+    y = (x - x.mean()).sum()
+    small = x * 1e-30
+    return y, y.item(), small
+
+def inputs(T):
+    return (T.randn(1000, dtype=torch.float64),)
+"""
+
+
+def reordering_backend(scale):
+    def backend(gm, example_inputs):
+        def run(*args):
+            outs = gm(*(a.flip(0) for a in args))
+            return [o.flip(0) * (1 + scale) if o.dim() else o + scale for o in outs]
+
+        return run
+
+    return backend
+
+
+def test_a_float64_sum_in_another_order_passes_within_the_noise_of_nudged_inputs():
+    for scale, status in ((0.0, "ok"), (1e-9, "mismatch")):
+        config = Config("reordered", backend=reordering_backend(scale))
+        verdict = check_program(Program(CANCELLED_FLOAT64), "cpu", [config])
+        assert verdict.status == status, (scale, verdict.findings)
+    assert _paths(verdict) == ["[0]['out'][0]", "[0]['out'][1]", "[0]['out'][2]"]
+
+
+AMPLIFIED = """
+import torch
+
+def fn(x):
+    return torch.exp(x.sum(1) * 4)
+
+def inputs(T):
+    return (T.randn(64, 960) * 0.1,)
+"""
+
+
+def summed_in_another_order(gm, example_inputs):
+    def run(*args):
+        return gm(*(a.sort(dim=1).values for a in args))
+
+    return run
+
+
+def wrong_by_a_thousandth(gm, example_inputs):
+    return lambda *args: [o * 1.001 for o in gm(*args)]
+
+
+def test_an_amplified_rounding_error_passes_where_a_wrong_value_does_not():
+    for backend, status in ((summed_in_another_order, "ok"), (wrong_by_a_thousandth, "mismatch")):
+        verdict = check_program(Program(AMPLIFIED), "cpu", [Config("damaged", backend=backend)])
+        assert verdict.status == status, verdict.findings
+
+
+def test_a_deque_of_tensors_is_compared_by_its_elements():
+    source = (
+        "import collections\nimport torch\n\n\ndef fn(x):\n    return collections.deque([x.sin(), x * 2])\n\n\n"
+        "def inputs(T):\n    return (T.randn(4, requires_grad=True),)\n"
+    )
+    verdict = check_program(Program(source), "cpu", resolve_configs(["aot_eager"], "cpu"))
+    assert verdict.status == "ok", verdict.findings
+    wrong = check_program(Program(source), "cpu", [Config("scaled", backend=scaled_backend)])
+    assert [(m["kind"], m["path"]) for m in wrong.findings[0]["mismatches"]][0] == ("value", "[0]['out'][0]")

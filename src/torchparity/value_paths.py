@@ -1,4 +1,5 @@
 import re
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -64,8 +65,9 @@ def _collect_leaves(value: Any, path: str, leaves: list[Leaf], depth: int) -> No
         for name in fields:
             _collect_leaves(getattr(value, name), f"{path}.{name}", leaves, depth + 1)
         return
-    if isinstance(value, (list, tuple)):
-        leaves.append(Leaf(path, "exact", (type(value).__name__, len(value))))
+    if isinstance(value, (list, tuple, deque)):
+        bound = (value.maxlen,) if isinstance(value, deque) else ()
+        leaves.append(Leaf(path, "exact", (type(value).__name__, len(value), *bound)))
         for i, item in enumerate(value):
             _collect_leaves(item, f"{path}[{i}]", leaves, depth + 1)
         return

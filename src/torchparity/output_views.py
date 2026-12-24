@@ -74,5 +74,11 @@ def view_of_input(args, out: torch.Tensor, view: tuple[int, list[int], list[int]
 
 def _view_or_copy(shared: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
     # A compiled view of other values is a difference of values, which a copy keeps visible.
-    alike = shared.shape == out.shape and shared.dtype == out.dtype
-    return shared if alike and bool(((shared == out) | (shared.isnan() & out.isnan())).all()) else out
+    return shared if shared.shape == out.shape and shared.dtype == out.dtype and _same_values(shared, out) else out
+
+
+def _same_values(a: torch.Tensor, b: torch.Tensor) -> bool:
+    if a.is_complex():
+        return _same_values(torch.view_as_real(a.resolve_conj()), torch.view_as_real(b.resolve_conj()))
+    same = (a == b) & (a.signbit() == b.signbit())
+    return bool((same | (a.isnan() & b.isnan())).all())

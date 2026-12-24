@@ -451,3 +451,51 @@ def test_first_failing_checks_no_candidate_twice():
     reducer.first_failing("x", ["a", "b", "c"])
     reducer.first_failing("x", ["a", "b", "c"])
     assert sorted(pool.sources) == ["a", "b", "c"]
+
+
+def test_primary_target_follows_the_first_gross_mismatch_of_a_gross_finding():
+    small = {"path": "[0]['out'][0]", "kind": "signed-zero", "severity": "precision", "detail": ""}
+    wrong = {"path": "[0]['out'][1]", "kind": "value", "severity": "gross", "detail": "", "dtype": "float32"}
+    finding = {"config": "inductor", "kind": "mismatch", "severity": "gross", "mismatches": [small, wrong]}
+    target = primary_target({"device": "cpu", "findings": [finding]})
+    assert target == Target("inductor", "cpu", "value", True, "out", "float32")
+
+
+def test_literal_inputs_keep_the_sign_of_each_zero():
+    source = "def fn(x):\n    return x\n\ndef inputs(T):\n    return (T.special(8, p=1.0, profile='negative_zero'),)\n"
+    namespace = {}
+    exec("import torch\n" + literal_inputs("import torch\n" + source), namespace)
+    torch.manual_seed(0)
+    drawn = TensorFactory().special(8, p=1.0, profile="negative_zero")
+    literal = namespace["inputs"](TensorFactory())[0]
+    assert drawn.signbit().unique().numel() == 2 and torch.equal(literal.signbit(), drawn.signbit())
+
+
+STAGE_CHANGES = """import torch
+
+def fn(a0, flag):
+    v0 = a0.sin()
+    v0 = v0 + 2 if flag or not torch.compiler.is_compiling() else v0
+    return (v0,)
+
+def inputs(T):
+    flag = False
+    flag = True
+    return (T.randn(3), flag)
+"""
+
+
+def test_a_reduction_keeps_the_stages_before_the_target_free_of_the_difference(monkeypatch):
+    # Without its first line flag shows a difference of Dynamo, which every later stage shows too.
+    use_backend(monkeypatch, "sin_wrong")
+    monkeypatch.setitem(CONFIGS, "sin_wrong", Config("sin_wrong", backend="sin_wrong"))
+    source = STAGE_CHANGES
+    job = {"id": 0, "source": source, "device": "cpu", "configs": ["eager", "sin_wrong"]}
+    verdict = run_job(job, _scratch())["verdict"]
+    target = primary_target(verdict)
+    assert target.config == "sin_wrong" and target.clean == ("eager",)
+    reducer = Reducer(InlinePool(), target)
+    dynamo_bug = source.replace("    flag = True\n", "")
+    assert reducer.fails([dynamo_bug]) == [True]
+    assert reducer.first_failing(source, [dynamo_bug]) == source
+    assert "is_compiling" not in reducer.reduce(source)

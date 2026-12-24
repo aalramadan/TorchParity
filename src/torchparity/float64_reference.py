@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 
 import torch
 import torch.nn.functional as F
@@ -31,6 +31,11 @@ RANDOM = frozenset(
         torch.Tensor.random_,
         torch.Tensor.exponential_,
     }
+)
+
+
+UNINITIALIZED = frozenset(
+    {torch.empty, torch.empty_like, torch.empty_permuted, torch.empty_strided, torch.Tensor.new_empty}
 )
 
 
@@ -94,6 +99,17 @@ class CastRecord:
         return not self.diverged and self.position == len(self.calls)
 
 
+class _FillUninitialized(TorchFunctionMode):
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        if func in UNINITIALIZED and out.dtype != torch.bool:
+            with torch.no_grad():
+                out.fill_(3)
+                if out.dim():
+                    out[::2] = 5
+        return out
+
+
 class _CastRecorder(TorchFunctionMode):
     def __init__(self, casts: CastRecord):
         super().__init__()
@@ -112,9 +128,12 @@ def record_casts(casts: CastRecord) -> AbstractContextManager:
 
 
 @contextmanager
-def watch_eager(draws: RandomDraws, casts: CastRecord):
-    """Note the random draws and record the casts of a block of the eager run."""
-    with draws.watch(), record_casts(casts):
+def watch_eager(draws: RandomDraws, casts: CastRecord, fill: bool = False):
+    """Note the random draws and record the casts of a block of the eager run.
+
+    With fill, uninitialized memory gets fixed values, which differ from those that another run finds there.
+    """
+    with draws.watch(), record_casts(casts), _FillUninitialized() if fill else nullcontext():
         yield
 
 

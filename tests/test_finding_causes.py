@@ -82,6 +82,34 @@ def test_first_stage_is_the_earliest_configuration_that_shows_the_same_kind():
     assert first_stage(verdict, Target("inductor", "cpu", "python", True, "out", "")) == "Dynamo"
 
 
+def test_first_stage_ignores_a_smaller_difference_and_one_in_another_section_of_an_earlier_stage():
+    wrong = {"path": "[0]['out'][0]", "kind": "value", "severity": "gross", "detail": "d"}
+    rounded = {**wrong, "severity": "precision"}
+    elsewhere = {**wrong, "path": "[1]['grads'][0]"}
+    for earlier in (rounded, elsewhere):
+        verdict = {
+            "findings": [
+                {"config": "aot_eager", "kind": "mismatch", "mismatches": [earlier]},
+                {"config": "inductor", "kind": "mismatch", "mismatches": [wrong]},
+            ]
+        }
+        assert first_stage(verdict, Target("inductor", "cpu", "value", True, "out", "float32")) == "Inductor"
+
+
+TWO_OUTPUTS = """
+def fn(a0):
+    v0 = a0.tanh()
+    v1 = v0 / 1
+    return (v0, v1)
+"""
+
+
+def test_differing_call_names_the_operations_behind_a_gradient_or_a_shared_storage():
+    assert differing_call(TWO_OUTPUTS, "[1]['probe']['storage'][1]") == "Div"
+    assert differing_call(TWO_OUTPUTS, "[1]['grads'][0]") == "tanh, Div"
+    assert differing_call(TWO_OUTPUTS.replace("/ 1", "* 2"), "[1]['grads'][0]") == "tanh, Mult"
+
+
 def test_groups_keep_apart_errors_with_one_message_and_two_causes_and_merge_one_cause_over_configs(tmp_path):
     message = "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4479)"
     pow_cause = {"type": "RuntimeError", "message": "Expected cond to be True", "where": "s.py:f"}
@@ -137,3 +165,11 @@ def test_python_numbers_that_become_tensors_group_without_the_call_that_made_the
     assert keys == {("OpenVINO", "type out", "Python int became a int64 tensor")}
     other = Target("openvino", "cpu", "type", True, "out", "int/float")
     assert cause_key({}, other, record, sources[0])[2] == "Mult"
+
+
+def test_gradients_that_appear_or_vanish_group_without_the_operation_of_the_output():
+    verdict = {"findings": []}
+    record = {"difference": {"path": "[1]['grads'][0]"}}
+    for leaf, cause in (("NoneType/float32", "None became a gradient"), ("float16/NoneType", "a gradient became None")):
+        target = Target("aot_eager", "cpu", "type", True, "grads", leaf)
+        assert cause_key(verdict, target, record, TWO_OUTPUTS) == ("AOTAutograd", "type grads", cause)

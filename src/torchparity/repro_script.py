@@ -1,7 +1,7 @@
 import ast
 import inspect
 
-from torchparity.compile_configs import CONFIGS, Config
+from torchparity.compile_configs import Config, config_on
 from torchparity.finding_causes import path_tokens
 from torchparity.reduce import _python_literal
 from torchparity.tensor_inputs import SPECIAL_VALUES, float_profile, tensor_device
@@ -37,6 +37,13 @@ def special(shape, dtype, p=0.4, profile="special"):
     return torch.where(chosen, picks, base).to(dtype)
 """
 
+COMPILED_AUTOGRAD_RUN = """
+
+
+def run_compiled():
+    with compiled_autograd._enable(torch.compile):
+        return run(True)"""
+
 SNAP_HELPER = """
 def snap(value, seen=()):
     if isinstance(value, torch.Tensor):
@@ -48,6 +55,8 @@ def snap(value, seen=()):
     if isinstance(value, (list, tuple)):
         items = [snap(v, (*seen, id(value))) for v in value]
         return type(value)(*items) if hasattr(value, "_fields") else type(value)(items)
+    if type(value).__name__ == "deque":
+        return type(value)([snap(v, (*seen, id(value))) for v in value], value.maxlen)
     try:
         return copy.deepcopy(value)
     except Exception:
@@ -55,18 +64,37 @@ def snap(value, seen=()):
 """
 
 DIFFERS_HELPER = """
-def differs(uncompiled, compiled):
-    # The names of grad_fn differ between the runs by design; values beyond rounding or a changed form differ.
-    if re.sub(r"grad_fn=<\\w+>", "", repr(uncompiled)) != re.sub(r"grad_fn=<\\w+>", "", repr(compiled)):
+def differs(a, b):
+    # Values differ beyond rounding, in the sign of a zero, or in their form.
+    if type(a) is type(b) is float:
+        a, b = torch.tensor(a, dtype=torch.float64), torch.tensor(b, dtype=torch.float64)
+    if isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor):
+        if (a.dtype, a.shape, a.requires_grad) != (b.dtype, b.shape, b.requires_grad):
+            return True
+        if not (a.is_floating_point() or a.is_complex()):
+            return not torch.equal(a, b)
+        eps = torch.finfo(a.dtype).eps
+        x, y = (torch.view_as_real(t.detach().to(torch.complex128).resolve_conj()) for t in (a, b))
+        limit = (8 * eps * torch.minimum(x.abs(), y.abs())).clamp(min={limit})
+        near = (x == y) | (x.isnan() & y.isnan()) | ((x - y).abs() <= limit)
+        same_sign = (x != 0) | (y != 0) | (x.signbit() == y.signbit())
+        return not bool((near & same_sign).all())
+    if type(a).__name__ != type(b).__name__:
         return True
-    try:
-        torch.testing.assert_close(compiled, uncompiled, equal_nan=True)
-    except AssertionError:
-        return True
-    except TypeError:
-        return False
-    return False
+    if isinstance(a, dict):
+        return [*map(repr, a)] != [*map(repr, b)] or any(map(differs, a.values(), b.values()))
+    if isinstance(a, (list, tuple)) or type(a).__name__ == "deque":
+        bounds = [getattr(value, "maxlen", None) for value in (a, b)]
+        return len(a) != len(b) or bounds[0] != bounds[1] or any(map(differs, a, b))
+    if isinstance(a, (set, frozenset)):
+        return sorted(map(repr, a)) != sorted(map(repr, b))
+    if hasattr(a, "__dict__") and not callable(a):
+        return differs(vars(a), vars(b))
+    return re.sub(" at 0x[0-9a-f]+", "", repr(a)) != re.sub(" at 0x[0-9a-f]+", "", repr(b))
 """
+# The uncompiled value lies within a third of the allowance of its float64 value, therefore a reported value
+# lies at least two thirds of the allowance from it.
+SCRIPT_SHARE = 0.6
 
 LIKE = "torch.randn(tuple({t}.shape), dtype=torch.float64).to(torch.bfloat16).to(torch.float16).to({t})"
 
@@ -190,15 +218,22 @@ def _access(tokens: list) -> str:
 
 
 def render_repro(
-    source: str, config_name: str, device: str, path: str = "", kind: str = "", random: bool = False
+    source: str,
+    config_name: str,
+    device: str,
+    path: str = "",
+    kind: str = "",
+    random: bool = False,
+    allowed: float | None = None,
 ) -> str:
     """Return a short standalone script that runs a program without compilation and compiled and prints both.
 
     The script prints the value at the differing path of each run. Its inputs come from torch calls in the
     order of the tensor factory of torchparity, therefore both runs see the values that torchparity checked.
-    A random program runs under Inductor with the random numbers of the uncompiled run.
+    A random program runs under Inductor with the random numbers of the uncompiled run. The script tells a
+    difference from rounding by the error that torchparity allowed at the worst element.
     """
-    config = CONFIGS[config_name]
+    config = config_on(config_name, device)
     if random and config.backend == "inductor":
         config = config.with_fallback_random()
     tree = ast.parse(source)
@@ -244,7 +279,7 @@ def render_repro(
         f"    f = {compile_call(config, target)} if compiled else {target}",
     ]
     snaps = rewriter.uses_snap or "snap(" in "\n".join(lines)
-    imports = _imports(tree, snaps, fresh)
+    imports = _imports(tree, snaps, fresh, kind in ("accepts-invalid", "exception"))
     if config.compiled_autograd:
         imports += "\nfrom torch._dynamo import compiled_autograd"
     if callable(config.backend):
@@ -255,8 +290,11 @@ def render_repro(
         text = PROFILE_HELPER if rewriter.uses_profiles else SPECIAL_HELPER
         helpers.append(text.format(values=values, float_profile=inspect.getsource(float_profile)))
     helpers += [SNAP_HELPER] if snaps else []
-    helpers.append(DIFFERS_HELPER)
+    if kind not in ("accepts-invalid", "exception"):
+        helpers.append(DIFFERS_HELPER.format(limit=f"{SCRIPT_SHARE * allowed:.3g}" if allowed else "16 * eps"))
     run = "\n".join(head + lines)
+    if config.compiled_autograd:
+        run += COMPILED_AUTOGRAD_RUN
     main = _main(shown, kind, config)
     if fresh:
         main = 'if __name__ == "__main__":\n' + "\n".join("    " + line if line else "" for line in main.split("\n"))
@@ -264,9 +302,9 @@ def render_repro(
     return "\n\n\n".join(part.strip() for part in parts if part.strip()) + "\n"
 
 
-def _imports(tree: ast.Module, snaps: bool, fresh: bool) -> str:
+def _imports(tree: ast.Module, snaps: bool, fresh: bool, exceptions: bool) -> str:
     present = {a.name for s in tree.body if isinstance(s, ast.Import) for a in s.names}
-    needed = {"re", "sys", "torch"} - present
+    needed = ({"sys", "torch"} if exceptions else {"re", "sys", "torch"}) - present
     if snaps:
         needed.add("copy")
     if fresh:
@@ -354,6 +392,7 @@ def _scenario_run(tokens: list) -> tuple[list[str], str]:
 
 
 def _main(shown: str, kind: str, config: Config) -> str:
+    compiled_run = "run_compiled()" if config.compiled_autograd else "run(True)"
     label = f"result{shown}" if shown else "result"
     if kind == "accepts-invalid":
         statements = [
@@ -362,11 +401,30 @@ def _main(shown: str, kind: str, config: Config) -> str:
             "except Exception as exc:",
             '    print("uncompiled run raised", type(exc).__name__, exc)',
             "try:",
-            "    returned = run(True)",
+            f"    returned = {compiled_run}",
             "except Exception as exc:",
             '    print("compiled run raised", type(exc).__name__, exc)',
             "else:",
             '    print("compiled run returned", returned)',
+            "    sys.exit(1)",
+        ]
+    elif kind == "exception":
+        statements = [
+            "def raised(compiled):",
+            "    try:",
+            f"        {compiled_run} if compiled else run(False)",
+            "    except torch._dynamo.exc.TorchDynamoException:",
+            "        return None",
+            "    except Exception as exc:",
+            "        # Dynamo appends the place in the user code to the message.",
+            '        return type(exc).__name__, str(exc).split("\\nfrom user code:")[0].rstrip()',
+            "    return None",
+            "",
+            "",
+            "uncompiled, compiled = raised(False), raised(True)",
+            'print("uncompiled run raised", uncompiled)',
+            'print("compiled run raised", compiled)',
+            "if None not in (uncompiled, compiled) and uncompiled != compiled:",
             "    sys.exit(1)",
         ]
     else:
@@ -374,19 +432,15 @@ def _main(shown: str, kind: str, config: Config) -> str:
         statements = [
             "uncompiled = run(False)",
             f'print("uncompiled {label}:", uncompiled{shown})',
-            "compiled = run(True)",
+            f"compiled = {compiled_run}",
             f'print("compiled {label}:  ", compiled{shown})',
         ]
     if kind in ("value", "nonfinite") and shown:
-        statements.append(
-            f'print("largest difference:", (uncompiled{shown}.double() - compiled{shown}.double()).abs().max().item())'
-        )
-    if kind != "accepts-invalid":
+        pair = (f"torch.as_tensor({name}{shown}).to(torch.complex128)" for name in ("uncompiled", "compiled"))
+        statements.append(f'print("largest difference:", ({" - ".join(pair)}).abs().max().item())')
+    if kind not in ("accepts-invalid", "exception"):
         # The script ends with exit code 1 while it shows the difference, for git bisect run and CI.
         statements += [f"if differs(uncompiled{shown}, compiled{shown}):", "    sys.exit(1)"]
-    if config.compiled_autograd:
-        position = statements.index("compiled = run(True)")
-        statements[position] = "with compiled_autograd._enable(torch.compile):\n    compiled = run(True)"
     if config.inference:
         statements = ["with torch.no_grad():", *("    " + line for line in statements)]
     return "\n".join(statements)

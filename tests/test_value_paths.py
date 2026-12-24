@@ -2,7 +2,7 @@ import collections
 
 import torch
 
-from torchparity.tensor_inputs import TensorSnapshot
+from torchparity.tensor_inputs import TensorSnapshot, snapshot
 from torchparity.value_paths import flatten
 
 
@@ -89,3 +89,10 @@ def test_flatten_copies_live_tensors():
     leaf = flatten(t)[0]
     t.add_(1)
     assert isinstance(leaf.value, TensorSnapshot) and leaf.value.tensor.sum() == 0
+
+
+def test_flatten_reads_each_element_and_the_bound_of_a_deque():
+    t = torch.ones(2, requires_grad=True) * 2
+    leaves = flatten(snapshot(collections.deque([t, 3], maxlen=4)))
+    assert [leaf.path for leaf in leaves] == ["", "[0]", "[1]"]
+    assert leaves[0].value == ("deque", 2, 4) and isinstance(leaves[1].value, TensorSnapshot)

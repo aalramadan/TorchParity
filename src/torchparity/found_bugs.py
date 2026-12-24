@@ -44,7 +44,7 @@ def finding_facts(verdict: dict, source: str) -> FindingFacts | None:
     flagged = [f for f in verdict.get("findings", []) if f.get("config") == target.config]
     mismatches = tuple(m for f in flagged for m in f.get("mismatches", []))
     error = " ".join(f.get("error", "") for f in verdict.get("findings", []) if f.get("kind") == "error")
-    detail = mismatches[0].get("detail", "") if mismatches else ""
+    detail = next((m.get("detail", "") for m in mismatches if m.get("kind") == target.kind), "")
     return FindingFacts(target.config, target.kind, target.leaf, detail, error, source, mismatches)
 
 

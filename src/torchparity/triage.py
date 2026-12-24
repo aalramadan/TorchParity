@@ -38,14 +38,17 @@ def primary_target(verdict: dict) -> Target | None:
     """Return the mismatch that triage follows: the first gross one, else the first one."""
     findings = [f for f in verdict.get("findings", []) if f.get("kind") in ("mismatch", "accepts-invalid")]
     findings.sort(key=lambda f: f.get("severity") != "gross")
+    shown = {f.get("config") for f in verdict.get("findings", [])}
+    clean = tuple(c for c in LOCALIZATION[:-1] if c in verdict.get("compiled", {}) and c not in shown)
     if not findings:
         errors = [f for f in verdict.get("findings", []) if f.get("kind") == "error"]
         if not errors:
             return None
         error = errors[0].get("error", "")
-        return Target(errors[0]["config"], verdict["device"], "error:" + error_key(error), True, error_type(error), "")
+        kind = "error:" + error_key(error)
+        return Target(errors[0]["config"], verdict["device"], kind, True, error_type(error), "", clean)
     first = findings[0]
-    mismatch = first["mismatches"][0]
+    mismatch = next((m for m in first["mismatches"] if m["severity"] == "gross"), first["mismatches"][0])
     return Target(
         first["config"],
         verdict["device"],
@@ -53,6 +56,7 @@ def primary_target(verdict: dict) -> Target | None:
         mismatch["severity"] == "gross",
         path_section(mismatch["path"]),
         leaf_type(mismatch),
+        clean,
     )
 
 

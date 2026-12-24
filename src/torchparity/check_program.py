@@ -1,6 +1,7 @@
 import random
 import time
 import traceback
+from collections import deque
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -13,14 +14,16 @@ from torchparity.compare import Mismatch, compare_runs
 from torchparity.compile_configs import Config
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
-from torchparity.tensor_inputs import TensorFactory, snapshot
+from torchparity.tensor_inputs import NUDGED, TensorFactory, snapshot
 from torchparity.value_paths import Leaf, flatten, normalize_repr
 
 DIVERGED = "Float64RunDiverged"
 CUDA_FAILURES = ("CUDA error", "CUDA driver error", "CUDA out of memory", "AcceleratorError")
-RANDOM_SKIP = (
-    "the program draws random numbers, which only Inductor with fallback_random draws as the uncompiled run does"
-)
+RANDOM_SKIP = "the program draws random numbers, which this configuration draws in another order"
+# These backends run the operations of the program as they are, therefore they draw what the uncompiled run draws.
+DRAWS_AS_UNCOMPILED = ("eager", "aot_eager")
+NUDGES = (0, 1, 2)
+DYNAMO_TRACE = "\nfrom user code:"
 
 
 @dataclass
@@ -115,7 +118,7 @@ def _module_state(target: torch.nn.Module) -> dict:
 def _tensors_in(value) -> list[torch.Tensor]:
     if isinstance(value, torch.Tensor):
         return [value]
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, deque)):
         return [t for item in value for t in _tensors_in(item)]
     if isinstance(value, dict):
         return [t for item in value.values() for t in _tensors_in(item)]
@@ -167,8 +170,14 @@ def run_program(
     seed: int = 0,
     inference: bool = False,
     casts: CastRecord | None = None,
+    fill: bool = False,
+    nudge: int | None = None,
 ) -> Run:
-    """Run a program once, eagerly, as the float64 reference with the casts of eager, or compiled."""
+    """Run a program once, eagerly, as the float64 reference with the casts of eager, or compiled.
+
+    With fill, an eager run writes fixed values into the memory that the program leaves uninitialized.
+    With a nudge, a seed, each float32 and float64 input moves by one step up or down.
+    """
     start = time.perf_counter()
     if config is not None:
         torch._dynamo.reset()
@@ -192,8 +201,8 @@ def run_program(
             elif config is not None:
                 f = config.compile(target)
             else:
-                f = CallsInContext(target, lambda: watch_eager(draws, record))
-            T = TensorFactory(device, reference=reference)
+                f = CallsInContext(target, lambda: watch_eager(draws, record, fill))
+            T = TensorFactory(device, reference=reference, nudge=nudge)
             with config.run_context() if config is not None else nullcontext():
                 if hasattr(module, "scenario"):
                     observed = module.scenario(f, T)
@@ -233,7 +242,7 @@ def _plain_globals(module) -> dict:
 def _is_plain(value) -> bool:
     if isinstance(value, PLAIN_SCALARS):
         return True
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, (list, tuple, set, frozenset, deque)):
         return all(_is_plain(v) for v in value)
     if isinstance(value, dict):
         return all(_is_plain(k) and _is_plain(v) for k, v in value.items())
@@ -244,7 +253,7 @@ def _raised(exc: BaseException) -> tuple[str, str] | None:
     """Return the type and normalized message of an exception that the program raised, or None for the compiler."""
     if isinstance(exc, TorchDynamoException):
         return None
-    return type(exc).__name__, normalize_repr(str(exc))
+    return type(exc).__name__, normalize_repr(str(exc).split(DYNAMO_TRACE)[0].rstrip())
 
 
 def _error_summary(exc: BaseException) -> str:
@@ -289,7 +298,7 @@ def check_program(
         if eager.random_draws:
             if config.backend == "inductor":
                 config = config.with_fallback_random()
-            elif not config.own_random:
+            elif not config.own_random and config.backend not in DRAWS_AS_UNCOMPILED:
                 skipped.append({"config": config.name, "reason": RANDOM_SKIP})
                 continue
         if config.inference not in baselines:
@@ -316,6 +325,11 @@ def check_program(
         compiled_parts[config.name] = compiled.compiled
         values = not (plain.random_draws and config.own_random)
         mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values)
+        if values and any(_may_be_amplified_rounding(m) for m in mismatches):
+            stage("uncompiled")
+            nudged = [run_program(program, device, seed=seed, inference=config.inference, nudge=n) for n in NUDGES]
+            moved = [run.leaves for run in nudged if run.leaves is not None]
+            mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values, moved)
         if mismatches:
             severity = "gross" if any(m.severity == "gross" for m in mismatches) else "precision"
             findings.append(
@@ -329,7 +343,7 @@ def check_program(
     # Only a difference needs the repeat that tells a nondeterministic program from a compiled one.
     if any(f["kind"] == "mismatch" for f in findings) and repeat_eager:
         stage("uncompiled")
-        again = run_program(program, device, seed=seed)
+        again = run_program(program, device, seed=seed, fill=True)
         if again.leaves is None or compare_runs(eager.leaves, again.leaves, None):
             findings = [f for f in findings if f["kind"] == "error"]
             if not findings:
@@ -350,6 +364,12 @@ def check_program(
         compiled=compiled_parts,
         random=eager.random_draws,
     )
+
+
+def _may_be_amplified_rounding(mismatch: Mismatch) -> bool:
+    """Return whether a difference lies in values whose rounding the nudged runs measure."""
+    number = mismatch.kind == "python" and mismatch.error is not None
+    return number or (mismatch.kind == "value" and mismatch.dtype in [str(d).removeprefix("torch.") for d in NUDGED])
 
 
 def _no_stage(name: str) -> None:
@@ -376,18 +396,28 @@ def _check_raising(
     stage: Callable[[str], object],
 ) -> Verdict:
     findings = []
+    skipped = []
+    without_grad = None
     for config in configs:
+        uncompiled = eager
+        if config.inference:
+            stage("uncompiled")
+            without_grad = without_grad or run_program(program, device, seed=seed, inference=True)
+            uncompiled = without_grad
+            if uncompiled.leaves is not None:
+                skipped.append({"config": config.name, "reason": "the uncompiled run raises only with grad"})
+                continue
         stage(config.name)
         compiled = run_program(program, device, config=config, seed=seed)
         if any(marker in (compiled.error or "") for marker in CUDA_FAILURES):
             break
         if compiled.leaves is not None and invalid_inputs:
             kind, detail = "accepts-invalid", "the compiled run returned a result"
-        elif compiled.leaves is None and compiled.exception is not None and compiled.exception != eager.exception:
+        elif compiled.leaves is None and compiled.exception is not None and compiled.exception != uncompiled.exception:
             kind, detail = "exception", f"the compiled run raised {compiled.error}"
         else:
             continue
-        mismatch = Mismatch("", kind, "gross", f"the uncompiled run raised {eager.error}; {detail}")
+        mismatch = Mismatch("", kind, "gross", f"the uncompiled run raised {uncompiled.error}; {detail}")
         findings.append(
             {
                 "config": config.name,
@@ -397,4 +427,5 @@ def _check_raising(
             }
         )
     status = "mismatch" if findings else "invalid"
-    return Verdict(status, device, findings, eager_error=eager.error, seconds=time.perf_counter() - start)
+    seconds = time.perf_counter() - start
+    return Verdict(status, device, findings, eager_error=eager.error, seconds=seconds, skipped=skipped)
