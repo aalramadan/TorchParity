@@ -909,3 +909,31 @@ def test_a_float64_sum_in_another_order_passes_within_the_noise_of_nudged_inputs
         verdict = check_program(Program(CANCELLED_FLOAT64), "cpu", [config])
         assert verdict.status == status, (scale, verdict.findings)
     assert _paths(verdict) == ["[0]['out'][0]", "[0]['out'][1]", "[0]['out'][2]"]
+
+
+AMPLIFIED = """
+import torch
+
+def fn(x):
+    return torch.exp(x.sum(1) * 4)
+
+def inputs(T):
+    return (T.randn(64, 960) * 0.1,)
+"""
+
+
+def summed_in_another_order(gm, example_inputs):
+    def run(*args):
+        return gm(*(a.sort(dim=1).values for a in args))
+
+    return run
+
+
+def wrong_by_a_thousandth(gm, example_inputs):
+    return lambda *args: [o * 1.001 for o in gm(*args)]
+
+
+def test_an_amplified_rounding_error_passes_where_a_wrong_value_does_not():
+    for backend, status in ((summed_in_another_order, "ok"), (wrong_by_a_thousandth, "mismatch")):
+        verdict = check_program(Program(AMPLIFIED), "cpu", [Config("damaged", backend=backend)])
+        assert verdict.status == status, verdict.findings

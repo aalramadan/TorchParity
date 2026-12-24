@@ -13,7 +13,7 @@ from torchparity.compare import Mismatch, compare_runs
 from torchparity.compile_configs import Config
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
-from torchparity.tensor_inputs import TensorFactory, snapshot
+from torchparity.tensor_inputs import NUDGED, TensorFactory, snapshot
 from torchparity.value_paths import Leaf, flatten, normalize_repr
 
 DIVERGED = "Float64RunDiverged"
@@ -175,7 +175,7 @@ def run_program(
     """Run a program once, eagerly, as the float64 reference with the casts of eager, or compiled.
 
     With fill, an eager run writes fixed values into the memory that the program leaves uninitialized.
-    With a nudge, a seed, each float64 input moves by one step up or down.
+    With a nudge, a seed, each float32 and float64 input moves by one step up or down.
     """
     start = time.perf_counter()
     if config is not None:
@@ -324,7 +324,7 @@ def check_program(
         compiled_parts[config.name] = compiled.compiled
         values = not (plain.random_draws and config.own_random)
         mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values)
-        if values and any(_shows_no_error_in_float64(m) for m in mismatches):
+        if values and any(_may_be_amplified_rounding(m) for m in mismatches):
             stage("uncompiled")
             nudged = [run_program(program, device, seed=seed, inference=config.inference, nudge=n) for n in NUDGES]
             moved = [run.leaves for run in nudged if run.leaves is not None]
@@ -365,10 +365,10 @@ def check_program(
     )
 
 
-def _shows_no_error_in_float64(mismatch: Mismatch) -> bool:
-    """Return whether a difference of float64 values has no measure of rounding, since the program runs in float64."""
+def _may_be_amplified_rounding(mismatch: Mismatch) -> bool:
+    """Return whether a difference lies in values whose rounding the nudged runs measure."""
     number = mismatch.kind == "python" and mismatch.error is not None
-    return number or (mismatch.kind == "value" and mismatch.dtype in ("float64", "complex128"))
+    return number or (mismatch.kind == "value" and mismatch.dtype in [str(d).removeprefix("torch.") for d in NUDGED])
 
 
 def _no_stage(name: str) -> None:

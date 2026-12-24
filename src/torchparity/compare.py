@@ -15,7 +15,6 @@ FLOOR = 1.0
 FAR_STEPS = 64.0
 FAR_SHARE = 1e-2
 CANCELLED = 2.0**-20
-NUDGED_FAR = 2.0**-26
 GROSS = {torch.float16: 5e-2, torch.bfloat16: 5e-2}
 GROSS_DEFAULT = 1e-2
 _REAL = {torch.complex64: torch.float32, torch.complex128: torch.float64}
@@ -97,8 +96,8 @@ def compare_runs(
     """Compare the leaves of a compiled run with those of the eager run, judged by the float64 run.
 
     Without values, tensors are compared by dtype, shape, type, and requires_grad alone, and Python numbers by type.
-    The nudged runs are uncompiled runs whose float64 inputs moved by one step. They show the error of a
-    float64 value, which the float64 run cannot.
+    The nudged runs are uncompiled runs whose inputs moved by one step. They show how much the program
+    amplifies a rounding error, which one uncompiled run may show too small and a float64 program never shows.
     """
     by_path = {leaf.path: leaf for leaf in reference} if reference is not None else {}
     moved = [{leaf.path: leaf for leaf in run} for run in nudged or []]
@@ -185,7 +184,7 @@ def _compare_number(e: Leaf, c: Leaf, r: Leaf | None, nudged: list[Leaf] | None 
         return Mismatch(e.path, "python", "gross", detail, **_number_element(et, ct, rt, parts, part, bad))
     finite = _finite(et, ct, rt)
     dtype = _judged_dtype(torch.float64, et, ct)
-    noise = _nudged_error(et, [_number_tensor(n.value) for n in nudged or [] if n.kind == e.kind])
+    noise = _nudged_error(dtype, et, [_number_tensor(n.value) for n in nudged or [] if n.kind == e.kind])
     beyond = _beyond_rounding(dtype, et[finite], ct[finite], rt[finite] if rt is not None else None, noise[finite])
     if beyond is not None:
         elements, worst, error, allowed, severity = beyond
@@ -302,7 +301,7 @@ def compare_tensor(
     et, ct = et.double(), ct.double()
     dtype = _judged_dtype(e.tensor.dtype, et, ct)
     bad = _nonfinite_difference(e.tensor.dtype, et, ct, rt)
-    return _compare_float(path, dtype, et, ct, rt, bad, _nudged_error(et, [n.double() for n in moved]))
+    return _compare_float(path, dtype, et, ct, rt, bad, _nudged_error(dtype, et, [n.double() for n in moved]))
 
 
 def _judged_dtype(dtype: torch.dtype, e: torch.Tensor, c: torch.Tensor) -> torch.dtype:
@@ -401,12 +400,14 @@ def _finite(e: torch.Tensor, c: torch.Tensor, r: torch.Tensor | None) -> torch.T
     return finite & torch.isfinite(r) if r is not None else finite
 
 
-def _nudged_error(e: torch.Tensor, nudged: list[torch.Tensor]) -> torch.Tensor:
+def _nudged_error(dtype: torch.dtype, e: torch.Tensor, nudged: list[torch.Tensor]) -> torch.Tensor:
     """Return how far each element moves among the nudged runs, or 0 where it takes another path there."""
     error = torch.zeros_like(e)
+    # A movement below this size is the rounding of terms that cancelled, however small the result.
+    rounding = torch.tensor(math.sqrt(torch.finfo(_REAL.get(dtype, dtype)).eps))
     for n in nudged:
         gap = (n - e).abs()
-        small = gap <= torch.maximum(FAR_SHARE * (e.abs() + _scale(e)), torch.tensor(NUDGED_FAR))
+        small = gap <= torch.maximum(FAR_SHARE * (e.abs() + _scale(e)), rounding)
         error = torch.maximum(error, torch.where(small & torch.isfinite(gap), gap, 0.0))
     return error
 
