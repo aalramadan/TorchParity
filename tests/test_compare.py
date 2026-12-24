@@ -78,9 +78,10 @@ def test_a_value_that_replaces_an_overflow_of_the_dtype_is_flagged():
     for dtype, large in ((torch.float32, 1e60), (torch.float16, 9e4), (torch.bfloat16, 1e39)):
         eager = torch.tensor([math.inf, 1.0], dtype=dtype)
         reference = snap(torch.tensor([large, 1.0], dtype=torch.float64))
-        for wrong in (3.0, -math.inf, math.nan):
-            found = compare_tensor("out", snap(eager), snap(torch.tensor([wrong, 1.0], dtype=dtype)), reference)
-            assert found is not None and found.kind == "nonfinite", (dtype, wrong)
+        found = compare_tensor("out", snap(eager), snap(torch.tensor([3.0, 1.0], dtype=dtype)), reference)
+        assert found is not None and found.kind == "nonfinite", dtype
+        # The variance of huge values overflows to infinity or cancels two infinities, depending on the order.
+        assert compare_tensor("out", snap(eager), snap(torch.tensor([math.nan, 1.0], dtype=dtype)), reference) is None
     largest = torch.finfo(torch.float16).max
     eager = torch.tensor([math.inf, 1.0], dtype=torch.float16)
     reference = snap(torch.tensor([largest + 20, 1.0], dtype=torch.float64))

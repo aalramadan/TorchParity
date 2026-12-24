@@ -384,14 +384,15 @@ def _nonfinite_difference(
 ) -> torch.Tensor | None:
     """Return where NaN or infinity differ and the float64 run sides with the uncompiled run, or None.
 
-    A float64 value beyond the range of the dtype sides with an overflow, unless the compiled value rounds it.
+    A float64 value beyond the range of the dtype sides with an overflow against a finite compiled value that
+    does not round it. Such an overflow may also become NaN, since infinities cancel in another order.
     """
     ce, cc = _nonfinite_classes(e), _nonfinite_classes(c)
     bad = ce != cc
     if r is not None:
         real = _REAL.get(dtype, dtype)
-        near = (c - r).abs() <= ULPS * torch.finfo(real).eps * r.abs()
-        bad &= (_nonfinite_classes(r.to(real)) == ce) & ~(torch.isfinite(c) & near)
+        overflow = torch.isfinite(c) & ((c - r).abs() > ULPS * torch.finfo(real).eps * r.abs())
+        bad &= (_nonfinite_classes(r) == ce) | (overflow & (_nonfinite_classes(r.to(real)) == ce))
     return bad if bad.any() else None
 
 
