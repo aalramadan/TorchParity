@@ -40,3 +40,11 @@ def test_an_input_that_a_graph_returns_as_it_is_stays_the_same_tensor():
     assert view_of_input([x], x.clone(), (0, [4], [1], 0)) is x
     wrong = x + 1
     assert view_of_input([x], wrong, (0, [4], [1], 0)) is wrong
+
+
+def test_an_output_that_lost_the_sign_of_a_zero_stays_a_copy():
+    for dtype in (torch.float32, torch.complex64):
+        base = torch.tensor([-0.0, 1.0], dtype=dtype)
+        wrong = torch.tensor([0.0, 1.0], dtype=dtype)
+        assert view_of_input([base], wrong, (0, [2], [1], 0)) is wrong
+        assert view_of_input([base], base.clone(), (0, [2], [1], 0)) is base
