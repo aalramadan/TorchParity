@@ -988,6 +988,43 @@ def test_an_amplified_rounding_error_passes_where_a_wrong_value_does_not():
         assert verdict.status == status, verdict.findings
 
 
+SUBNORMAL = """
+import torch
+
+def fn(x):
+    return x * 0.5
+
+def inputs(T):
+    return (T.tensor([3e-39, 2.0], dtype=torch.float32),)
+"""
+
+
+def flushing_backend(scale):
+    def backend(gm, example_inputs):
+        def run(*args):
+            torch.set_flush_denormal(True)
+            try:
+                return [o * scale for o in gm(*args)]
+            finally:
+                torch.set_flush_denormal(False)
+
+        return run
+
+    return backend
+
+
+@pytest.mark.parametrize(
+    ("scale", "flushes", "status"), [(1, True, "ok"), (1, False, "mismatch"), (1.1, True, "mismatch")]
+)
+def test_a_flushed_subnormal_number_is_no_difference_where_the_compiler_flushes(scale, flushes, status):
+    config = Config("flushing", backend=flushing_backend(scale), flushes_subnormals=flushes)
+    verdict = check_program(Program(SUBNORMAL), "cpu", [config])
+    assert verdict.status == status, verdict.findings
+    if scale != 1:
+        (difference,) = verdict.findings[0]["mismatches"]
+        assert difference["index"] == [1] and difference["count"] == 1
+
+
 def test_a_deque_of_tensors_is_compared_by_its_elements():
     source = (
         "import collections\nimport torch\n\n\ndef fn(x):\n    return collections.deque([x.sin(), x * 2])\n\n\n"

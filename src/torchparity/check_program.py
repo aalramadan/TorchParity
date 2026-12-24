@@ -3,7 +3,7 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 
 import torch
@@ -348,12 +348,21 @@ def check_program(
         compiled_parts[config.name] = compiled.compiled
         beyond_tpu = device == "tpu" and exceeds_float32(plain.leaves)
         values = not (plain.random_draws and config.own_random) and not beyond_tpu
+        moved: list[list[Leaf]] = []
         mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values)
         if values and any(_may_be_amplified_rounding(m) for m in mismatches):
             stage("uncompiled")
             nudged = [run_program(program, tensors, seed=seed, inference=config.inference, nudge=n) for n in NUDGES]
             moved = [run.leaves for run in nudged if run.leaves is not None]
             mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values, moved)
+        if mismatches and config.flushes_subnormals:
+            stage("uncompiled")
+            with _flushed_subnormals():
+                flushed = run_program(program, tensors, seed=seed, inference=config.inference)
+            if flushed.leaves is not None:
+                paths = {m.path for m in mismatches}
+                left = compare_runs(flushed.leaves, compiled.leaves, reference, values, moved)
+                mismatches = [m for m in left if m.path in paths]
         if device == "tpu":
             mismatches = [m for m in mismatches if not explained_by_tpu(m)]
         if mismatches:
@@ -390,6 +399,16 @@ def check_program(
         compiled=compiled_parts,
         random=eager.random_draws,
     )
+
+
+@contextmanager
+def _flushed_subnormals():
+    """Set each number below the smallest normal number of its type to zero on the CPU."""
+    torch.set_flush_denormal(True)
+    try:
+        yield
+    finally:
+        torch.set_flush_denormal(False)
 
 
 def _may_be_amplified_rounding(mismatch: Mismatch) -> bool:

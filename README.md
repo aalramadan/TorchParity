@@ -175,6 +175,8 @@ torchparity run --devices tpu --out runs/tpu --minutes 10
 
 The first run needs no TPU, since JAX computes every value on the CPU. The second run also gives each graph to the TPU compiler of JAX and reports the graphs that fail to compile. This compiler works on any Linux machine. It compiles for one chip of TPU v5e unless the variable `TORCHPARITY_TPU_TOPOLOGY` names another topology than `v5e:1x1`.
 
+JAX treats the smallest numbers differently from PyTorch. On a CPU and on a TPU, it [replaces subnormal numbers](https://github.com/jax-ml/jax/blob/main/docs/accuracy.md), such as 1e-39 in float32, with zero. TorchParity compares such a result with an uncompiled run that does the same.
+
 The third run needs a TPU, such as the one of a Kaggle notebook. It compares the values of the TPU with the uncompiled run on the CPU. A TPU keeps about 48 of the 53 bits of a float64 number. Therefore, TorchParity allows float64 values a larger rounding error there. A TPU also serves one process at a time. For this reason, the run uses one worker process.
 
 The configuration `torchtpu` checks TorchTPU on such a machine. It runs each program on the TPU, once as written and once through the backend that TorchTPU adds to `torch.compile`, and compares the results. Its extra installs PyTorch 2.15, the newest release that TorchTPU 0.3.0 supports. Therefore, give it an environment of its own.

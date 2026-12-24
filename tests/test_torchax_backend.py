@@ -163,6 +163,15 @@ def test_an_update_that_dynamo_writes_as_a_prim_of_inductor_runs_in_jax():
     assert torch.allclose(compiled(fn, p.clone(), step), fn(p.clone(), step), atol=1e-6)
 
 
+def test_a_subnormal_number_that_xla_flushes_to_zero_is_no_difference():
+    source = (
+        "import torch\n\n\ndef fn(x, y):\n    return x * y\n\n\n"
+        "def inputs(T):\n    return T.tensor([3e-39, 2.0]), T.tensor([0.5, 0.5])\n"
+    )
+    verdict = check_program(Program(source), "cpu", [CONFIGS["torchax"]])
+    assert verdict.status == "ok", verdict.findings
+
+
 def test_a_value_of_another_dtype_than_its_trace_fails_with_the_two_dtypes():
     graph = torch.fx.symbolic_trace(lambda x: (x + 1,))
     run = torchax_backend.torchax_backend(graph, [torch.ones(2, dtype=torch.float16)])

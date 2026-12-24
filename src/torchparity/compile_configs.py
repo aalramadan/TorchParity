@@ -31,6 +31,8 @@ class Config:
     tpu_only: bool = False
     # Compiled code that draws its own random numbers cannot match the values of the uncompiled run.
     own_random: bool = False
+    # The compiled code sets each number below the smallest normal number of its type to zero, as XLA does.
+    flushes_subnormals: bool = False
     fullgraph: bool = False
     compiled_autograd: bool = False
     # A call of the compiled code that fails leaves the runtime of the process broken for every later call.
@@ -116,7 +118,14 @@ CONFIGS = {
             own_random=True,
             restart_after_failed_call=True,
         ),
-        Config("torchax", backend=TORCHAX_BACKEND, dynamic=False, cpu_only=True, own_random=True),
+        Config(
+            "torchax",
+            backend=TORCHAX_BACKEND,
+            dynamic=False,
+            cpu_only=True,
+            own_random=True,
+            flushes_subnormals=True,
+        ),
         Config(
             "torchax-tpu",
             backend=TORCHAX_BACKEND,
@@ -124,6 +133,7 @@ CONFIGS = {
             options=(("topology", os.environ.get(TPU_TOPOLOGY_VARIABLE, "v5e:1x1")),),
             cpu_only=True,
             own_random=True,
+            flushes_subnormals=True,
         ),
         Config("torchtpu", backend="tpu", dynamic=False, tpu_only=True, own_random=True),
     )
