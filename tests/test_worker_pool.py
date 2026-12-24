@@ -492,3 +492,25 @@ def test_the_compilers_of_a_worker_write_their_temporary_files_into_its_own_fold
     finally:
         pool.close()
     assert str(tmp_path / "w0" / "tmp") in results[0]["verdict"]["eager_error"]
+
+
+def test_a_program_that_leaves_its_folder_does_not_break_a_pool_with_a_relative_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    leaves = OK.replace("import torch\n", "import os\nimport torch\n\nos.chdir('/')\n", 1)
+    pool = WorkerPool(1, Path("pool"), timeout=120)
+    try:
+        assert run(pool, [leaves, OK]) == ["ok", "ok"]
+    finally:
+        pool.close()
+
+
+def test_a_process_that_a_program_forks_answers_no_job(tmp_path):
+    forks = OK.replace("def inputs(T):\n", "def inputs(T):\n    import os\n    os.fork()\n")
+    results = []
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    jobs = [{"id": i, "source": s, "device": "cpu", "configs": ["eager"]} for i, s in enumerate([forks, OK, OK])]
+    try:
+        pool.run(iter(jobs), results.append)
+    finally:
+        pool.close()
+    assert [r["id"] for r in results] == [0, 1, 2]

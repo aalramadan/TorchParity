@@ -126,7 +126,8 @@ class WorkerPool:
 
     def __init__(self, size: int, folder: Path, timeout: float, recycle: int = 200):
         os.environ.setdefault("PYTHONHASHSEED", "0")
-        self.folder = folder
+        # A program may change the current folder of its worker.
+        self.folder = folder.absolute()
         self.timeout = timeout
         self.recycle = recycle
         self.caches = 0

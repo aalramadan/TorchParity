@@ -83,6 +83,7 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
     os.setpgrp()
     _drop_signals_held_back()
     end_with_parent()
+    own_pid = os.getpid()
     folder_path = Path(folder)
     folder_path.mkdir(parents=True, exist_ok=True)
     Path(tmp).mkdir(exist_ok=True)
@@ -107,6 +108,9 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
         if job is None:
             return
         result = run_job(job, Path(current))
+        if os.getpid() != own_pid:
+            # A process that the program forked returns here too; the worker alone answers.
+            os._exit(0)
         changed = torch_settings() != settings
         if changed:
             restore_torch_settings(settings)
