@@ -22,7 +22,12 @@ let stopPage = null;
 function parseHash() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const page = PAGES[parts[0]] ? parts[0] : "runs";
-  const run = parts[1] ? decodeURIComponent(parts[1]) : null;
+  let run = null;
+  try {
+    run = parts[1] ? decodeURIComponent(parts[1]) : null;
+  } catch {
+    throw new Error(`the address ${location.hash} names no page`);
+  }
   const folder = parts.length > 3 ? parts.slice(2).join("/") : null;
   return { page, run, folder };
 }
@@ -55,7 +60,13 @@ async function show() {
   stopPage?.();
   stopPage = null;
   showError(null);
-  const route = parseHash();
+  let route;
+  try {
+    route = parseHash();
+  } catch (error) {
+    showError(error);
+    return;
+  }
   if (route.run) {
     if (route.run !== chosen.run) {
       chosen.folder = null;

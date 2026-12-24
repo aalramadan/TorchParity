@@ -1,12 +1,16 @@
 import argparse
 import ast
 import hashlib
+import io
 import json
 import os
+import re
+import signal
 import sys
 import tempfile
 import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 from torchparity import __version__
@@ -28,6 +32,7 @@ from torchparity.fuzz import (
     campaign,
     counted,
     family_devices,
+    recheck_command,
     save_result,
     timeout_folders,
     timeout_line,
@@ -43,13 +48,16 @@ from torchparity.preflight import (
     required_pairs,
     unavailable,
 )
+from torchparity.process_groups import stop_signals
 from torchparity.run_folder import (
     RUN_RECORD,
     RunBusy,
+    RunFolderUnusable,
     build_note,
     latest_records,
     lock_run,
     open_results,
+    quoted,
     read_json,
     read_results,
 )
@@ -87,12 +95,14 @@ CAMPAIGN_EPILOG = """exit codes:
   1    another command writes to the run folder
   2    the command line is wrong
   9    this machine cannot compile for a configuration that the run needs, such as without Python.h
-  130  Ctrl+C stopped the command; the same command continues the run"""
+  130  Ctrl+C stopped the command; the same command continues the run
+  143  SIGTERM stopped the command, as Ctrl+C does"""
 REDUCE_EPILOG = """exit codes:
   0    the findings are reduced
   1    another command writes to the run folder
   2    the command line is wrong
-  130  Ctrl+C stopped the command; the same command continues"""
+  130  Ctrl+C stopped the command; the same command continues
+  143  SIGTERM stopped the command, as Ctrl+C does"""
 VALIDATE_EPILOG = """exit codes:
   0  torchparity flags no program of a fixed issue
   1  torchparity flags a program of a fixed issue
@@ -102,42 +112,41 @@ BUGS_EPILOG = """exit codes:
   1  the running PyTorch still shows a bug found before
   2  the command line is wrong"""
 
+RESUMED_COMMANDS = ("fuzz", "run", "reduce", "triage")
 RUN_COMMANDS = ("summary", "reduce", "groups", "triage")
 RUN_HELP = "a run folder with results.jsonl, as fuzz and run write it"
 BUILD_HELP = "NAME=PATHS: another PyTorch build, by the folders to put first on PYTHONPATH"
 SUMMARY_KINDS = (("mismatch", "mismatches"), ("error", "errors"), ("crash", "crashes"), ("timeout", "timeouts"))
 
 
+def _number(text: str, kind: type, accepted: Callable[[float], bool], wording: str):
+    try:
+        value = kind(text)
+    except ValueError:
+        value = None
+    if value is None or not accepted(value):
+        raise argparse.ArgumentTypeError(f"{text} is not a {wording}")
+    return value
+
+
 def positive_int(text: str) -> int:
     """Return a whole number above 0 from a command line value."""
-    value = int(text)
-    if value <= 0:
-        raise argparse.ArgumentTypeError(f"{text} is not a whole number above 0")
-    return value
+    return _number(text, int, lambda value: value > 0, "whole number above 0")
 
 
 def natural_int(text: str) -> int:
     """Return a whole number of 0 or more from a command line value."""
-    value = int(text)
-    if value < 0:
-        raise argparse.ArgumentTypeError(f"{text} is not a whole number of 0 or more")
-    return value
+    return _number(text, int, lambda value: value >= 0, "whole number of 0 or more")
 
 
 def positive_float(text: str) -> float:
     """Return a finite number above 0 from a command line value."""
-    value = float(text)
-    if not 0 < value < float("inf"):
-        raise argparse.ArgumentTypeError(f"{text} is not a number above 0")
-    return value
+    return _number(text, float, lambda value: 0 < value < float("inf"), "number above 0")
 
 
 def share(text: str) -> float:
     """Return a share from 0 to 1 from a command line value."""
-    value = float(text)
-    if not 0 <= value <= 1:
-        raise argparse.ArgumentTypeError(f"{text} is not a share from 0 to 1")
-    return value
+    return _number(text, float, lambda value: 0 <= value <= 1, "number from 0 to 1")
 
 
 def out_folder(text: str) -> Path:
@@ -345,6 +354,9 @@ def main(argv: list[str] | None = None) -> int:
     """Run the torchparity command line."""
     # Inductor would start a compile process per CPU in each worker, probe, and preflight child of a command.
     os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # A program may raise or return text that UTF-8 cannot encode, such as half of a surrogate pair.
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "gui":
@@ -356,16 +368,18 @@ def main(argv: list[str] | None = None) -> int:
         if note:
             print(note, flush=True)
     try:
-        return run_command(parser, args)
-    except RunBusy as exc:
+        with stop_signals():
+            return run_command(parser, args)
+    except (RunBusy, RunFolderUnusable) as exc:
         print(exc, file=sys.stderr)
         return 1
     except PreflightFailed as exc:
         print(f"this machine cannot run the checks:\n{exc}", file=sys.stderr)
         return EXIT_CODES["environment"]
-    except KeyboardInterrupt:
-        print("interrupted; the results finished so far are saved; run the same command to continue", flush=True)
-        return 130
+    except KeyboardInterrupt as exc:
+        saved = "; the results finished so far are saved; run the same command to continue"
+        print("interrupted" + (saved if args.command in RESUMED_COMMANDS else ""), flush=True)
+        return 128 + (exc.args[0] if exc.args else signal.SIGINT)
 
 
 def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
@@ -416,7 +430,9 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
     if args.command == "reduce":
         with lock_run(args.run, "reduce"):
             reduce_run(args.run, min(args.workers, 4), args.limit, per_group=None if args.all else PER_GROUP)
-        print(f"saved reduced.py and repro.py in each reduced finding folder; next: torchparity groups {args.run}")
+        print(
+            f"saved reduced.py and repro.py in each reduced finding folder; next: torchparity groups {quoted(args.run)}"
+        )
         return 0
     if args.command == "groups":
         return print_groups(args.run)
@@ -433,6 +449,8 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             parser.error(
                 f"no program for issue {', '.join(map(str, unknown))}; known: {', '.join(map(str, sorted(known)))}"
             )
+        if args.json is not None and (args.json.is_dir() or not args.json.parent.is_dir()):
+            parser.error(f"--json needs a file in an existing folder; {args.json} is none")
         result = validate(issues=set(args.issue) if args.issue else None)
         print_validation(result, args.json, verbose=args.verbose)
         return 1 if any(row["flagged"] for row in result["rows"]) else 0
@@ -501,6 +519,10 @@ def program_problem(path: Path) -> str | None:
         return f"no such program file: {path}"
     try:
         tree = ast.parse(path.read_text(), str(path))
+    except OSError as exc:
+        return f"cannot read {path}: {exc.strerror}"
+    except UnicodeDecodeError:
+        return f"{path} is not a text file in UTF-8; a program file holds Python code"
     except SyntaxError as exc:
         return f"{path} is not valid Python: {exc}"
     names = {getattr(node, "name", None) for node in tree.body}
@@ -553,7 +575,8 @@ def check_file(path: Path, device: str, configs: list[str], invalid_inputs: bool
         "source": source,
         "name": path.stem,
         "family": "check",
-        "seed": f"{path.stem}-{digest}",
+        # The seed names the finding folder, which stands in shell commands and in addresses of the interface.
+        "seed": f"{re.sub(r'[^A-Za-z0-9._-]+', '-', path.stem)}-{digest}",
         "device": device,
         "configs": configs,
         "invalid_inputs": invalid_inputs,
@@ -592,7 +615,10 @@ def save_check(out: Path, result: dict) -> None:
     }
     with open_results(out) as results:
         results.write(json.dumps(record) + "\n")
-    print(f"saved {folder}; shrink it with: torchparity reduce {out}")
+    if verdict["status"] == "timeout":
+        print(f"saved {folder}; check it again with more time: {recheck_command(folder)}")
+    else:
+        print(f"saved {folder}; shrink it with: torchparity reduce {quoted(out)}")
 
 
 def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
@@ -611,14 +637,19 @@ def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         if builds:
             # A finding of a TPU is compared with torchax on the CPU.
             triage_groups(args.out, workers, builds, devices=("cpu", "tpu") if "tpu" in devices else devices)
-    new = [g for g in group_findings(args.out) if not g["bug"]]
+    groups = group_findings(args.out)
+    new = [g for g in groups if not g["bug"]]
+    known = counted(len(groups) - len(new), "group")
+    if len(new) < len(groups):
+        print(f"{known} of bugs found before; torchparity groups {quoted(args.out)} lists every group")
     if not new:
-        print(f"no new group in {args.out}; torchparity groups {args.out} lists the groups of bugs found before")
+        print(f"no new group in {args.out}")
         return 0
     print(f"{len(new)} new {'group' if len(new) == 1 else 'groups'}; each command below writes the report of one:")
     for g in new:
         print(f"  {g['count']:3d}  {g['stage']} {g['kind']} {g['cause'] or '-'}")
-        print(f"       torchparity report {args.out / g['folders'][0]}" + "".join(f" --build {b}" for b in args.build))
+        folder = quoted(args.out / g["folders"][0])
+        print(f"       torchparity report {folder}" + "".join(f" --build {quoted(b)}" for b in args.build))
     return 0
 
 
@@ -635,7 +666,9 @@ def write_finding_report(parser: argparse.ArgumentParser, args: argparse.Namespa
             report = write_report(args.finding, builds)
         except ValueError as exc:
             parser.error(str(exc))
-    print(f"saved {report} and {report.parent / SCRIPT}; next: python {report.parent / SCRIPT}")
+    print(
+        f"saved {report} and {report.parent / SCRIPT}; next: PYTHONHASHSEED=0 python {quoted(report.parent / SCRIPT)}"
+    )
     return 0
 
 
@@ -678,11 +711,12 @@ def print_groups(run: Path) -> int:
             print(f"      found before: {g['bug']}, {g['title']}")
     if not found:
         if len(finding_folders(run)) > len(timeouts) or not timeouts:
-            print(f"no reduced finding yet; next: torchparity reduce {run}")
+            print(f"no reduced finding yet; next: torchparity reduce {quoted(run)}")
         return 0
     print(f"{counted(len(known), 'group')} of bugs found before, {len(found) - len(known)} new")
     first = next((g for g in found if not g["bug"]), found[0])
-    print(f"next: torchparity triage {run}, or torchparity report {run / first['folders'][0]}")
+    folder = quoted(run / first["folders"][0])
+    print(f"next: torchparity triage {quoted(run)}, or torchparity report {folder}")
     return 0
 
 
@@ -730,11 +764,14 @@ def print_summary(run: Path) -> int:
         print("most common errors of the uncompiled run:")
         for text, count in errors.most_common(5):
             print(f"  {count:5d}  {text}")
-    folders = [run / r["folder"] for r in records if r.get("folder")]
+    timeouts = timeout_folders(run)
+    if timeouts:
+        print(timeout_line(timeouts))
+    folders = [run / r["folder"] for r in records if r.get("folder") and r["status"] != "timeout"]
     if any(not (folder / "reduced.json").exists() for folder in folders):
-        print(f"next: torchparity reduce {run}")
+        print(f"next: torchparity reduce {quoted(run)}")
     elif folders:
-        print(f"next: torchparity groups {run}")
+        print(f"next: torchparity groups {quoted(run)}")
     return 0
 
 

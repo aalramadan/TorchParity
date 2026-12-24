@@ -17,6 +17,7 @@ import torch
 from torchparity.child_check import child_environment
 from torchparity.compile_configs import CONFIGS, ON_TPU, TPU_TOPOLOGY_VARIABLE, resolve_configs
 from torchparity.device_access import jax_platforms
+from torchparity.process_groups import child_group, end_with_parent
 from torchparity.tensor_inputs import tensor_device
 
 DEVICES: dict[str, Callable[[], bool]] = {
@@ -41,6 +42,7 @@ KEY_VARIABLES = (
     "CPLUS_INCLUDE_PATH",
     "CUDA_HOME",
     "CUDA_PATH",
+    "HALIDE_LIB",
     "CC",
     "CXX",
     "PATH",
@@ -50,6 +52,7 @@ TRIVIAL = "def trivial(x):\n    return (x @ x.t()).sin() + 1\n"
 MISSING_PIECES = (
     ("Python.h", "the header files of Python (Python.h): install python3-dev, or put the folder of Python.h on CPATH"),
     ("CUDA_HOME", "CUDA_HOME, the folder of the CUDA toolkit, such as /usr/local/cuda"),
+    ("env HALIDE_LIB", "HALIDE_LIB, the folder lib64 of the installed halide package"),
     ("InvalidCxxCompiler", "a C++ compiler, such as g++"),
     ("No such file or directory: 'g++'", "a C++ compiler, such as g++"),
     (
@@ -186,8 +189,11 @@ def failed_pairs(keys: list[str], timeout: float = 900.0) -> dict[str, str]:
         environment["TORCHINDUCTOR_CACHE_DIR"] = str(Path(folder) / "inductor-cache")
         command = [sys.executable, "-m", "torchparity.preflight", str(out), *keys]
         try:
-            process = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=timeout)
-            ended = f"the check process ended with exit code {process.returncode}: {process.stderr[-2000:]}"
+            with child_group(
+                command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+            ) as process:
+                _, stderr = process.communicate(timeout=timeout)
+            ended = f"the check process ended with exit code {process.returncode}: {stderr[-2000:]}"
         except subprocess.TimeoutExpired:
             ended = f"no result within {timeout:.0f} s"
         lines = [json.loads(line) for line in out.read_text().splitlines()] if out.exists() else []
@@ -233,6 +239,8 @@ def error_text(exc: BaseException) -> str:
 def main(argv: list[str]) -> int:
     """Compile the trivial program for each device:config pair and append one result line per pair to a file."""
     out, *keys = argv
+    end_with_parent()
+    os.environ["TMPDIR"] = str(Path(out).parent)
     with Path(out).open("a") as results:
         for key in keys:
             results.write(json.dumps({"pair": key, "error": compile_error(key)}) + "\n")

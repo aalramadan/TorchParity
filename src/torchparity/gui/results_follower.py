@@ -1,5 +1,5 @@
+import fcntl
 import json
-import os
 import threading
 from collections import Counter
 from pathlib import Path
@@ -78,25 +78,14 @@ def _record(line: bytes) -> dict | None:
 
 
 def writer_alive(run: Path) -> str | None:
-    """Return the command that holds the lock of a run, such as "fuzz 1234", while its process lives."""
+    """Return the command that holds the lock of a run, such as "fuzz 1234", while it runs."""
     try:
-        text = (run / ".lock").read_text().strip()
+        with (run / ".lock").open() as handle:
+            # The file keeps the name of the last command after its end, while the lock itself ends with it.
+            try:
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return handle.read().strip() or None
     except OSError:
-        return None
-    command, _, pid = text.rpartition(" ")
-    if not command or not pid.isdigit():
-        return None
-    try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return None
-    except PermissionError:
         pass
-    # The lock file keeps the last process id after the command ends, and Linux may give that id to another program.
-    if Path("/proc/self").exists():
-        try:
-            if b"torchparity" not in Path(f"/proc/{pid}/cmdline").read_bytes():
-                return None
-        except OSError:
-            return None
-    return text
+    return None

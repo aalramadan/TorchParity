@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -331,3 +332,53 @@ def test_a_folder_without_results_is_no_run(tmp_path):
 
 def test_json_answers_carry_nan_and_infinity_as_text():
     assert gui.json_safe({"a": [float("nan"), float("-inf"), 1.5]}) == {"a": ["nan", "-inf", 1.5]}
+
+
+@pytest.fixture
+def run_with_links(tmp_path):
+    """Return a run whose finding folders, files, records, and groups name places outside of it."""
+    run = copy_run(IREE, tmp_path / "run")
+    outside = tmp_path / "outside"
+    shutil.copytree(run / VALUE_FINDING, outside)
+    (outside / "report.md").write_text("SECRET")
+    (outside / "triage.json").write_text(json.dumps({"reproduced": "SECRET", "builds": {"SECRET": {}}}))
+    (run / "findings" / "linked").symlink_to(outside)
+    inside = run / "findings" / "tensor-cpu-300005" / "program.py"
+    inside.unlink()
+    inside.symlink_to("/etc/passwd")
+    named = ["../outside", "findings/linked", "findings/tensor-cpu-300005", str(outside), 7]
+    with (run / "results.jsonl").open("a") as results:
+        for seed, folder in enumerate(named):
+            record = {"family": "x", "seed": seed, "device": "cpu", "status": "mismatch", "folder": folder}
+            results.write(json.dumps(record) + "\n")
+    groups = [{"stage": "Dynamo", "kind": "x", "count": 1, "bug": "format-spec", "folders": [name]} for name in named]
+    (run / "groups.json").write_text(json.dumps([*groups, {"folders": 7}]))
+    return run
+
+
+def test_links_and_names_that_leave_the_run_folder_are_never_followed(run_with_links):
+    with served([run_with_links]) as server:
+        for route in ("/api/runs", "/api/groups?run=run", "/api/builds"):
+            assert "SECRET" not in json.dumps(get_json(server, route))
+        folders = [f["folder"] for f in get_json(server, "/api/groups?run=run")["findings"]]
+        assert VALUE_FINDING in folders and not {"findings/linked", "findings/tensor-cpu-300005"} & set(folders)
+        for folder in ("findings/linked", "findings/tensor-cpu-300005"):
+            for route in ("finding", "report"):
+                response, data = request(server, f"/api/{route}?run=run&folder={folder}")
+                assert response.status == 404 and b"root:" not in data
+
+
+def test_a_huge_program_is_cut_and_answered_in_a_moment(tmp_path):
+    run = copy_run(IREE, tmp_path / "run")
+    for name in ("program.py", "reduced.py"):
+        (run / VALUE_FINDING / name).write_text("x = 1\n" * 40_000)
+    start = time.time()
+    with served([run]) as server:
+        finding = get_json(server, f"/api/finding?run=run&folder={VALUE_FINDING}")
+    assert len(finding["program"]) < 300_000 and "cut" in finding["program"][-100:]
+    assert time.time() - start < 10
+
+
+def test_a_refused_host_name_comes_with_the_option_that_allows_it(server):
+    response, data = request(server, "/", {"Host": "box.example:8766"})
+    assert response.status == 403 and "--allow-host" in json.loads(data)["error"]

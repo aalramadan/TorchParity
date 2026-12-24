@@ -84,6 +84,11 @@ def test_required_pairs_check_torchax_for_every_configuration_on_a_tpu():
             "pip install --upgrade --pre torchax",
         ),
         ("torchax-tpu", "RuntimeError: JAX TPU support not installed; cannot generate TPU topology", "jax[tpu]"),
+        (
+            "inductor-halide",
+            "RuntimeError: Can't find libautoschedule_adams2019.so, set env HALIDE_LIB to the directory containing it",
+            "folder lib64 of the installed halide package",
+        ),
     ],
 )
 def test_missing_piece_names_what_the_machine_lacks(name, error, piece):

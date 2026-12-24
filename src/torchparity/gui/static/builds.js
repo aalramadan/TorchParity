@@ -25,6 +25,6 @@ export async function renderBuilds(view) {
     "A run records on its own PyTorch whether each bug of its family is still present; triage with --build adds the ",
     "result of each other build for the groups that match a bug. A dash marks a bug that no served run checked.",
   );
-  const subtitle = `${data.bugs.length} reported bugs, ${data.columns.length} PyTorch builds`;
+  const subtitle = `${data.bugs.length} bugs found before, ${data.columns.length} PyTorch builds`;
   view.page.append(panel("Builds", subtitle, table("data builds", headings, rows), explain));
 }

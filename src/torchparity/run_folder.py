@@ -1,8 +1,10 @@
 import fcntl
 import json
 import os
+import shlex
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import IO
 
@@ -10,10 +12,21 @@ import torch
 
 RUN_RECORD = "run.json"
 RESULTS = "results.jsonl"
+# The browser interface holds the lock for a moment to see whether a command has it.
+LOCK_SECONDS = 1.0
 
 
 class RunBusy(RuntimeError):
     """Another command holds the lock of a run folder."""
+
+
+class RunFolderUnusable(RuntimeError):
+    """A run folder cannot be made or written."""
+
+
+def quoted(path: Path | str) -> str:
+    """Return a path as an argument of a shell command that the user can copy."""
+    return shlex.quote(str(path))
 
 
 def write_text(path: Path, text: str) -> None:
@@ -55,7 +68,7 @@ def read_results(run: Path) -> list[dict]:
     if not path.exists():
         return []
     records = []
-    for number, line in enumerate(path.read_text().splitlines(), 1):
+    for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -86,16 +99,25 @@ def open_results(run: Path) -> IO[str]:
 
 
 def lock_run(run: Path, command: str) -> IO[str]:
-    """Take the lock of a run folder for the life of the returned file, or raise RunBusy."""
-    run.mkdir(parents=True, exist_ok=True)
-    handle = (run / ".lock").open("a")
+    """Take the lock of a run folder for the life of the returned file, or raise RunBusy or RunFolderUnusable."""
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        raise RunBusy(
-            f"another torchparity command is writing to {run}; wait for it to end, or pick another folder"
-        ) from None
+        run.mkdir(parents=True, exist_ok=True)
+        handle = (run / ".lock").open("a")
+    except OSError as exc:
+        raise RunFolderUnusable(f"cannot write to the run folder {run}: {exc.strerror}; pick another folder") from None
+    deadline = time.monotonic() + LOCK_SECONDS
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() < deadline:
+                time.sleep(0.05)
+                continue
+            handle.close()
+            raise RunBusy(
+                f"another torchparity command is writing to {run}; wait for it to end, or pick another folder"
+            ) from None
     handle.truncate(0)
     handle.write(f"{command} {os.getpid()}\n")
     handle.flush()

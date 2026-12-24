@@ -242,3 +242,45 @@ def test_the_page_loads_nothing_from_another_host(browser, url):
         tab.wait_for_selector('#page[data-ready="true"]')
     context.close()
     assert hosts == {url.split("/")[2]}
+
+
+def test_a_damaged_address_shows_the_reason_in_the_banner(browser, url):
+    context = browser.new_context()
+    tab = context.new_page()
+    tab.goto(url + "#/groups/%E0%A4%A")
+    expect(tab.locator("#banner")).to_contain_text("address")
+    context.close()
+
+
+def test_the_focus_on_a_run_stays_while_the_page_follows_a_running_campaign(page, runs):
+    open_page(page, "#/runs")
+    link = page.locator("table.runs a").nth(1)
+    link.focus()
+    count = page.locator("table.runs tbody tr").nth(1).locator("td").nth(4)
+    before = int(count.inner_text())
+    record = {"family": "python", "seed": 888888, "device": "cpu", "status": "ok", "folder": None}
+    with (runs[1] / "results.jsonl").open("a") as results:
+        results.write(json.dumps(record) + "\n")
+    expect(count).to_have_text(str(before + 1), timeout=10000)
+    expect(link).to_be_focused()
+
+
+@pytest.mark.parametrize("route", ["#/runs", "#/groups/iree-cpu", f"#/finding/iree-cpu/{VALUE_FINDING}", "#/builds"])
+def test_a_page_fits_a_phone(browser, url, route):
+    context = browser.new_context(viewport={"width": 390, "height": 800})
+    tab = context.new_page()
+    tab.goto(url + route)
+    tab.wait_for_selector('#page[data-ready="true"]')
+    assert tab.evaluate("document.documentElement.scrollWidth") <= 390
+    context.close()
+
+
+def test_a_stopped_server_shows_what_to_do_in_the_banner(browser, runs):
+    context = browser.new_context()
+    tab = context.new_page()
+    with served(runs) as server:
+        tab.goto(f"http://localhost:{server.server_address[1]}/#/runs")
+        tab.wait_for_selector('#page[data-ready="true"]')
+    tab.goto(tab.url.replace("#/runs", "#/builds"))
+    expect(tab.locator("#banner")).to_contain_text("start torchparity gui again")
+    context.close()

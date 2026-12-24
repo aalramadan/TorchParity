@@ -1,4 +1,5 @@
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -442,3 +443,91 @@ def test_the_pool_keeps_only_the_inductor_caches_of_its_workers_and_removes_them
     finally:
         pool.close()
     assert not (tmp_path / "inductor-cache").exists()
+
+
+def test_ctrl_c_while_the_workers_start_prints_no_traceback_of_a_worker(tmp_path):
+    script = (
+        "import signal, sys, time\nfrom pathlib import Path\nfrom torchparity.worker_pool import WorkerPool\n"
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+        "pool = WorkerPool(3, Path(sys.argv[1]), timeout=120)\nprint('started', flush=True)\n"
+        "try:\n    time.sleep(60)\nexcept KeyboardInterrupt:\n    time.sleep(4)\n    pool.close()\n"
+    )
+    owner = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    assert owner.stdout is not None and owner.stdout.readline() == "started\n"
+    time.sleep(0.5)
+    os.killpg(owner.pid, signal.SIGINT)
+    assert owner.communicate(timeout=60)[1] == ""
+
+
+def test_a_pool_starts_without_the_caches_and_temporary_folders_of_a_killed_run(tmp_path):
+    left = [tmp_path / "inductor-cache" / "1" / "ab" / "broken.so", tmp_path / "w5" / "tmp" / "torchparity-x" / "p.py"]
+    for path in left:
+        path.parent.mkdir(parents=True)
+        path.write_text("cut")
+    log = tmp_path / "w5" / "log.txt"
+    log.write_text("kept\n")
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    try:
+        assert not left[0].exists() and not (tmp_path / "w5" / "tmp").exists()
+        assert log.read_text() == "kept\n"
+    finally:
+        pool.close()
+
+
+def test_the_compilers_of_a_worker_write_their_temporary_files_into_its_own_folder(tmp_path):
+    source = (
+        "import os\nimport torch\n\ndef fn(x):\n    return x + 1\n\n"
+        "def inputs(T):\n    raise ValueError(os.environ['TMPDIR'])\n"
+    )
+    results = []
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    try:
+        pool.run(iter([{"id": 0, "source": source, "device": "cpu", "configs": ["eager"]}]), results.append)
+    finally:
+        pool.close()
+    assert str(tmp_path / "w0" / "tmp") in results[0]["verdict"]["eager_error"]
+
+
+def test_a_program_that_leaves_its_folder_does_not_break_a_pool_with_a_relative_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    leaves = OK.replace("import torch\n", "import os\nimport torch\n\nos.chdir('/')\n", 1)
+    pool = WorkerPool(1, Path("pool"), timeout=120)
+    try:
+        assert run(pool, [leaves, OK]) == ["ok", "ok"]
+    finally:
+        pool.close()
+
+
+def test_a_process_that_a_program_forks_answers_no_job(tmp_path):
+    forks = OK.replace("def inputs(T):\n", "def inputs(T):\n    import os\n    os.fork()\n")
+    results = []
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    jobs = [{"id": i, "source": s, "device": "cpu", "configs": ["eager"]} for i, s in enumerate([forks, OK, OK])]
+    try:
+        pool.run(iter(jobs), results.append)
+    finally:
+        pool.close()
+    assert [r["id"] for r in results] == [0, 1, 2]
+
+
+def test_a_worker_that_takes_seconds_to_end_is_reported_with_its_exit_code(tmp_path):
+    # A worker that an exception ends closes its connection first and then takes the time to tear PyTorch down.
+    ends = (
+        "def inputs(T):\n    import gc, os, time\n"
+        "    [c.close() for c in gc.get_objects() if type(c).__name__ == 'Connection']\n"
+        "    time.sleep(4)\n    os._exit(3)\n"
+    )
+    results = []
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    source = OK.replace("def inputs(T):\n", ends)
+    try:
+        pool.run(iter([{"id": 0, "source": source, "device": "cpu", "configs": ["eager"]}]), results.append)
+    finally:
+        pool.close()
+    assert results[0]["verdict"]["eager_error"] == "worker exit code 3"

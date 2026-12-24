@@ -26,6 +26,7 @@ from torchparity.run_folder import (
     latest_records,
     lock_run,
     open_results,
+    quoted,
     read_json,
     read_results,
     same_build,
@@ -326,11 +327,11 @@ def _campaign(
     source = taking(campaign_jobs(family, devices, first_seed, cuda_share, timeout, configs, recheck))
     if max_jobs is not None:
         source = itertools.islice(source, max_jobs)
-    interrupted = False
+    interruption = None
     try:
         pool.run(source, on_result, until=started + minutes * 60)
-    except KeyboardInterrupt:
-        interrupted = True
+    except KeyboardInterrupt as exc:
+        interruption = exc
     finally:
         pool.close()
         results.close()
@@ -341,10 +342,10 @@ def _campaign(
             record["rechecked"] = sorted(set(record["rechecked"]) | lost)
             write_json(out / RUN_RECORD, record)
     totals = ", ".join(f"{k} {v}" for k, v in counts.most_common())
-    if interrupted:
+    if interruption is not None:
         print(f"interrupted after {sum(counts.values())} programs: {totals}", flush=True)
         print(closing_line(out), flush=True)
-        raise KeyboardInterrupt
+        raise interruption
     print(f"done {sum(counts.values())} programs: {totals}", flush=True)
     print(closing_line(out), flush=True)
     return counts
@@ -359,7 +360,7 @@ def closing_line(out: Path) -> str:
     line = f"saved {sum(saved.values())} findings in {out} ({parts})"
     timeouts = timeout_folders(out)
     if sum(saved.values()) > len(timeouts):
-        line += f"; next: torchparity reduce {out}"
+        line += f"; next: torchparity reduce {quoted(out)}"
     return line + (f"\n{timeout_line(timeouts)}" if timeouts else "")
 
 
@@ -376,7 +377,7 @@ def recheck_command(folder: Path) -> str:
     configs = f" --configs {stage}" if stage in CONFIGS else ""
     seconds = 3 * FAMILY_TIMEOUT.get(verdict.get("family", ""), 600.0)
     device = verdict.get("device", "cpu")
-    return f"torchparity check {folder / 'program.py'} --device {device}{configs} --timeout {seconds:g}"
+    return f"torchparity check {quoted(folder / 'program.py')} --device {device}{configs} --timeout {seconds:g}"
 
 
 def timeout_line(folders: list[Path]) -> str:

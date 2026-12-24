@@ -4,17 +4,21 @@ from pathlib import Path
 
 from torchparity.gui.difference_fields import difference_fields
 from torchparity.gui.run_catalog import RunCatalog, ServedRun
-from torchparity.run_folder import read_json
+from torchparity.run_folder import quoted, read_json
 
 REPORT = "report.md"
 TRIAGE = "triage.json"
+MAX_CHARACTERS = 200_000
+DIFF_LINES = 2000
 
 
 def source_diff(program: str, reduced: str) -> list[dict]:
     """Return the program and its reduced form as rows of two columns, each row same, changed, removed, or added."""
     left, right = program.splitlines(), reduced.splitlines()
     rows = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes():
+    # Many equal lines take a time that grows with the product of both lengths unless difflib skips frequent lines.
+    matcher = difflib.SequenceMatcher(None, left, right, autojunk=len(right) > DIFF_LINES)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         state = {"equal": "same", "replace": "changed", "delete": "removed", "insert": "added"}[tag]
         for i, j in zip_longest(range(i1, i2), range(j1, j2)):
             rows.append(
@@ -122,12 +126,16 @@ def report_page(catalog: RunCatalog, run_id: str, folder: str) -> dict:
         "report": _text(report) if report else None,
         "report_folder": report_folder,
         "script": _text(script),
-        "command": f"torchparity report {served.path / folder}",
+        "command": f"torchparity report {quoted(served.path / folder)}",
     }
 
 
 def _text(path: Path) -> str | None:
     try:
-        return path.read_text(errors="replace")
+        with path.open(errors="replace") as file:
+            text = file.read(MAX_CHARACTERS + 1)
     except OSError:
         return None
+    if len(text) > MAX_CHARACTERS:
+        return f"{text[:MAX_CHARACTERS]}\n... cut after {MAX_CHARACTERS} characters\n"
+    return text

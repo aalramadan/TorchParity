@@ -1,5 +1,6 @@
 import warnings
 
+import pytest
 import torch
 import torch._inductor.config
 
@@ -98,3 +99,15 @@ def test_restoring_the_settings_sets_back_only_what_a_program_changed_without_wa
     assert torch._inductor.config.max_autotune == before
     assert torch_settings() == saved
     assert [str(w.message) for w in caught] == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "InternalTorchDynamoError: MemoryError: std::bad_alloc (at guards.py:6281)",
+        "BackendCompilerFailed: RuntimeError: Resource temporarily unavailable (at graph.py:1113)",
+    ],
+)
+def test_a_lack_of_memory_or_threads_in_the_compiler_counts_as_a_failure_of_the_machine(error):
+    verdict = {"status": "error", "findings": [{"config": "eager", "kind": "error", "error": error}]}
+    assert _environment_failure(verdict) == error
