@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import threading
 from dataclasses import dataclass, field
@@ -52,16 +53,10 @@ class RunCatalog:
         return served
 
     def finding_folder(self, run_id: str, folder: str) -> tuple[ServedRun, Path]:
-        """Return the run and the path of a finding folder named as KIND/NAME, such as findings/tensor-cpu-7.
-
-        Any other form of name, such as one with `..` or a slash too many, raises NotFound.
-        """
+        """Return the run and the path of a finding folder, or raise NotFound."""
         served = self.run(run_id)
-        kind, _, name = folder.partition("/")
-        if kind not in FINDING_FOLDERS or not FOLDER_NAME.fullmatch(name):
-            raise NotFound(f"no finding folder {folder!r}")
-        path = served.path / kind / name
-        if not (path / "verdict.json").is_file():
+        path = finding_path(served.path, folder)
+        if path is None:
             raise NotFound(f"no finding folder {folder!r} in run {run_id!r}")
         return served, path
 
@@ -96,11 +91,11 @@ class RunCatalog:
         if saved.is_file():
             groups = _list_json(saved)
             if groups is not None:
-                return [_group_fields(g) for g in groups], GROUPS
+                return [_group_fields(g, served.path) for g in groups], GROUPS
         stamp = _folders_stamp(served.path)
         with served.groups_lock:
             if stamp != served.groups_stamp:
-                served.groups = [_group_fields(g) for g in group_findings(served.path)]
+                served.groups = [_group_fields(g, served.path) for g in group_findings(served.path)]
                 served.groups_stamp = stamp
             return served.groups, "reduced findings"
 
@@ -119,7 +114,7 @@ class RunCatalog:
         findings = []
         for record in served.follower.records():
             folder = record.get("folder")
-            if not folder or not (served.path / folder / "verdict.json").is_file():
+            if finding_path(served.path, folder) is None:
                 continue
             reduced = read_json(served.path / folder / "reduced.json")
             findings.append(
@@ -147,15 +142,33 @@ class RunCatalog:
         return next((g for g in groups if folder in g["folders"]), None)
 
 
-def _group_fields(group: dict) -> dict:
+def finding_path(run: Path, folder: object) -> Path | None:
+    """Return the path of a finding folder named as KIND/NAME, such as findings/tensor-cpu-7, or None.
+
+    A folder counts only when it and all its files lie in the run folder, so that no name or link leads out of it.
+    """
+    kind, _, name = folder.partition("/") if isinstance(folder, str) else ("", "", "")
+    if kind not in FINDING_FOLDERS or not FOLDER_NAME.fullmatch(name):
+        return None
+    path = run / kind / name
+    if not (path / "verdict.json").is_file() or not path.resolve().is_relative_to(run):
+        return None
+    with os.scandir(path) as entries:
+        links = [Path(entry.path) for entry in entries if entry.is_symlink()]
+    return path if all(link.resolve().is_relative_to(run) for link in links) else None
+
+
+def _group_fields(group: dict, run: Path) -> dict:
+    folders = group.get("folders")
+    folders = folders if isinstance(folders, list) else []
     # groups.json of older runs named the stage `backend` and the cause `signature`.
     return {
         "stage": group.get("stage") or group.get("backend") or "",
         "kind": group.get("kind", ""),
         "cause": group.get("cause") or group.get("signature") or "",
         "config": group.get("config", ""),
-        "count": group.get("count", len(group.get("folders", []))),
-        "folders": list(group.get("folders", [])),
+        "count": group.get("count", len(folders)),
+        "folders": [folder for folder in folders if finding_path(run, folder) is not None],
         "bug": group.get("bug"),
         "title": group.get("title"),
     }
