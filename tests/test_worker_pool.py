@@ -514,3 +514,15 @@ def test_a_process_that_a_program_forks_answers_no_job(tmp_path):
     finally:
         pool.close()
     assert [r["id"] for r in results] == [0, 1, 2]
+
+
+def test_a_worker_that_takes_seconds_to_end_is_reported_with_its_exit_code(tmp_path):
+    ends = "import os, time\n    os.closerange(3, 100)\n    time.sleep(3)\n    os._exit(3)\n"
+    results = []
+    pool = WorkerPool(1, tmp_path, timeout=120)
+    source = OK.replace("def inputs(T):\n", f"def inputs(T):\n    {ends}")
+    try:
+        pool.run(iter([{"id": 0, "source": source, "device": "cpu", "configs": ["eager"]}]), results.append)
+    finally:
+        pool.close()
+    assert results[0]["verdict"]["eager_error"] == "worker exit code 3"

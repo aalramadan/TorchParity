@@ -20,6 +20,8 @@ _context = multiprocessing.get_context("spawn")
 _starting = threading.Lock()
 DEADLINE_GRACE = 60.0
 LOOKAHEAD = 4
+# A worker that closed its connection may take this long to end, which gives the exit code of its crash.
+EXIT_SECONDS = 10.0
 
 
 @contextmanager
@@ -248,7 +250,7 @@ class WorkerPool:
     def _lost(self, worker: _Worker, status: str, on_result: Callable[[dict], None]) -> None:
         job = worker.job or {}
         if status == "crash":
-            worker.process.join(1)
+            worker.process.join(EXIT_SECONDS)
         exitcode = worker.process.exitcode
         source = worker.current_source()
         stage = worker.current_stage()

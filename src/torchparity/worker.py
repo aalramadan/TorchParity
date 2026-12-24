@@ -33,6 +33,8 @@ ENVIRONMENT_FAILURES = (
     "CUDA_HOME environment variable is not set",
     "Python.h",
     "The TPU is already in use",
+    "MemoryError",
+    "Resource temporarily unavailable",
 )
 
 
