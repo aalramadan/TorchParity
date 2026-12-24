@@ -329,7 +329,10 @@ def checks_in_children(items: list[dict], workers: int, python_path: str = "") -
 
 
 def group_findings(run: Path) -> list[dict]:
-    """Group the reduced findings of a run by the stage, the kind, and the cause of their difference."""
+    """Group the reduced findings of a run by the stage, the kind, and the cause of their difference.
+
+    A finding of a bug found before never joins one that no known bug explains, which its title would hide.
+    """
     grouped: dict[tuple, list[str]] = defaultdict(list)
     first_config: dict[tuple, str] = {}
     for folder in finding_folders(run):
@@ -342,19 +345,18 @@ def group_findings(run: Path) -> list[dict]:
             continue
         if not record.get("difference"):
             record["difference"] = matching_difference(verdict, target)
-        key = cause_key(verdict, target, record, (folder / "reduced.py").read_text())
+        source = (folder / "reduced.py").read_text()
+        key = (*cause_key(verdict, target, record, source), matching_bug(verdict, source))
         grouped[key].append(f"{folder.parent.name}/{folder.name}")
         first_config.setdefault(key, target.config)
     out = []
-    for (stage, kind, cause), folders in grouped.items():
-        first = run / folders[0]
-        bug = matching_bug(verdict_of(first), (first / "reduced.py").read_text())
+    for (stage, kind, cause, bug), folders in grouped.items():
         out.append(
             {
                 "stage": stage,
                 "kind": kind,
                 "cause": cause,
-                "config": first_config[(stage, kind, cause)],
+                "config": first_config[(stage, kind, cause, bug)],
                 "count": len(folders),
                 "folders": folders,
                 "bug": bug.id if bug else None,

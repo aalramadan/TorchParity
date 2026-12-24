@@ -182,6 +182,21 @@ def test_group_findings_list_new_groups_first_and_name_bugs_found_before(tmp_pat
     assert groups[1]["title"].startswith("format(value, spec)")
 
 
+def test_a_bug_found_before_does_not_hide_another_finding_with_the_same_cause(tmp_path):
+    template = "import torch\n\ndef fn(x, n):\n    return (x + 1, list({}))\n"
+    for name, made in (("a", "format(n, 'b')"), ("b", "reversed(n)")):
+        folder = add_finding(tmp_path, name, template.format(made))
+        found = verdict(("eager", mismatch("[0]['out'][1]", "python", "uncompiled '1010', compiled '10'")))
+        (folder / "verdict.json").write_text(json.dumps(found))
+        (folder / "reduced.py").write_text(template.format(made))
+        (folder / "reduced.json").write_text(json.dumps({"reproduced": True}))
+    groups = group_findings(tmp_path)
+    assert [(g["cause"], g["bug"], g["folders"]) for g in groups] == [
+        ("list", None, ["findings/b"]),
+        ("list", "format-spec", ["findings/a"]),
+    ]
+
+
 def test_reduce_run_keeps_a_finding_whose_first_check_fails_and_retries_it_once_in_the_next_run(tmp_path, monkeypatch):
     use_backend(monkeypatch, "sin_wrong")
     inline_pool(monkeypatch)
