@@ -26,9 +26,9 @@ def stop_signals() -> Iterator[None]:
     try:
         yield
     finally:
-        if not _stopped.is_set():
-            for number, handler in taken.items():
-                signal.signal(number, handler)
+        for number, handler in taken.items():
+            # Python gives its own handlers up before it ends, but not an ignored signal.
+            signal.signal(number, signal.SIG_IGN if _stopped.is_set() else handler)
 
 
 def _stop(number: int, frame: object) -> None:

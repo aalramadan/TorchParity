@@ -105,6 +105,7 @@ def test_a_stop_ends_the_checks_of_other_threads_with_their_processes(tmp_path, 
         wait_for(lambda: (tmp_path / "pool" / "w0" / "stage.txt").exists())
         os.kill(os.getpid(), signal.SIGTERM)
         time.sleep(5)
+    assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
     start = time.time()
     for thread in threads:
         thread.join(30)
