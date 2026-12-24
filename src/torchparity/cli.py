@@ -762,7 +762,10 @@ def print_summary(run: Path) -> int:
         print("most common errors of the uncompiled run:")
         for text, count in errors.most_common(5):
             print(f"  {count:5d}  {text}")
-    folders = [run / r["folder"] for r in records if r.get("folder")]
+    timeouts = timeout_folders(run)
+    if timeouts:
+        print(timeout_line(timeouts))
+    folders = [run / r["folder"] for r in records if r.get("folder") and r["status"] != "timeout"]
     if any(not (folder / "reduced.json").exists() for folder in folders):
         print(f"next: torchparity reduce {quoted(run)}")
     elif folders:

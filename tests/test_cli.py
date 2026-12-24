@@ -750,3 +750,14 @@ def test_summary_skips_a_line_that_is_no_text(tmp_path, capsys):
     assert main(["summary", str(tmp_path)]) == 0
     printed = capsys.readouterr()
     assert "ok 1" in printed.out and "skipped line 1" in printed.err
+
+
+def test_summary_names_no_reduce_for_a_run_whose_only_findings_are_timeouts(tmp_path, capsys):
+    record = {"family": "python", "seed": 1, "device": "cpu", "status": "timeout", "folder": "crashes/python-cpu-1"}
+    (tmp_path / "results.jsonl").write_text(json.dumps(record) + "\n")
+    folder = tmp_path / "crashes" / "python-cpu-1"
+    folder.mkdir(parents=True)
+    (folder / "verdict.json").write_text(json.dumps({"status": "timeout", "device": "cpu"}))
+    assert main(["summary", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "torchparity reduce" not in out and "recheck one with more time" in out
