@@ -877,3 +877,35 @@ def test_a_program_that_returns_uninitialized_memory_is_nondeterministic():
     # The system hands out blocks of this size filled with zeros, therefore two plain runs agree.
     verdict = check_program(Program(UNINITIALIZED), "cpu", [Config("nine", backend=nine_backend)])
     assert verdict.status == "nondeterministic", verdict.findings
+
+
+CANCELLED_FLOAT64 = """
+import torch
+
+def fn(x):
+    y = (x - x.mean()).sum()
+    small = x * 1e-30
+    return y, y.item(), small
+
+def inputs(T):
+    return (T.randn(1000, dtype=torch.float64),)
+"""
+
+
+def reordering_backend(scale):
+    def backend(gm, example_inputs):
+        def run(*args):
+            outs = gm(*(a.flip(0) for a in args))
+            return [o.flip(0) * (1 + scale) if o.dim() else o + scale for o in outs]
+
+        return run
+
+    return backend
+
+
+def test_a_float64_sum_in_another_order_passes_within_the_noise_of_nudged_inputs():
+    for scale, status in ((0.0, "ok"), (1e-9, "mismatch")):
+        config = Config("reordered", backend=reordering_backend(scale))
+        verdict = check_program(Program(CANCELLED_FLOAT64), "cpu", [config])
+        assert verdict.status == status, (scale, verdict.findings)
+    assert _paths(verdict) == ["[0]['out'][0]", "[0]['out'][1]", "[0]['out'][2]"]

@@ -416,6 +416,23 @@ def test_a_few_noisy_elements_near_zero_allow_the_same_noise_at_their_neighbors(
     assert compare_tensor("out", snap(eager), snap(compiled), snap(reference)) is not None
 
 
+def test_nudged_runs_widen_the_allowance_by_the_error_they_show_alone():
+    eager = torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64)
+    moved = eager + torch.tensor([0.0, 4e-15, 0.0], dtype=torch.float64)
+    jumped = eager + torch.tensor([0.0, 1.0, 0.0], dtype=torch.float64)
+    compiled = eager + torch.tensor([0.0, 1e-14, 0.0], dtype=torch.float64)
+    wrong = eager + torch.tensor([0.0, 1e-12, 0.0], dtype=torch.float64)
+
+    def verdict(values, *nudged):
+        runs = [[Leaf("a", "tensor", snap(n))] for n in nudged]
+        leaves = [[Leaf("a", "tensor", snap(t))] for t in (eager, values, eager)]
+        return compare_runs(leaves[0], leaves[1], leaves[2], nudged=runs)
+
+    assert verdict(compiled) and not verdict(compiled, moved)
+    # A nudge that sends an element down another path tells nothing on rounding.
+    assert verdict(wrong, moved) and verdict(compiled, jumped)
+
+
 FIELDS = ("path", "kind", "severity", "detail", "dtype", "count", "total", "index")
 FIELDS += ("uncompiled", "compiled", "float64", "error", "allowed")
 

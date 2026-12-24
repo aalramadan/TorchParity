@@ -21,6 +21,7 @@ CUDA_FAILURES = ("CUDA error", "CUDA driver error", "CUDA out of memory", "Accel
 RANDOM_SKIP = "the program draws random numbers, which this configuration draws in another order"
 # These backends run the operations of the program as they are, therefore they draw what the uncompiled run draws.
 DRAWS_AS_UNCOMPILED = ("eager", "aot_eager")
+NUDGES = (0, 1, 2)
 DYNAMO_TRACE = "\nfrom user code:"
 
 
@@ -169,10 +170,12 @@ def run_program(
     inference: bool = False,
     casts: CastRecord | None = None,
     fill: bool = False,
+    nudge: int | None = None,
 ) -> Run:
     """Run a program once, eagerly, as the float64 reference with the casts of eager, or compiled.
 
     With fill, an eager run writes fixed values into the memory that the program leaves uninitialized.
+    With a nudge, a seed, each float64 input moves by one step up or down.
     """
     start = time.perf_counter()
     if config is not None:
@@ -198,7 +201,7 @@ def run_program(
                 f = config.compile(target)
             else:
                 f = CallsInContext(target, lambda: watch_eager(draws, record, fill))
-            T = TensorFactory(device, reference=reference)
+            T = TensorFactory(device, reference=reference, nudge=nudge)
             with config.run_context() if config is not None else nullcontext():
                 if hasattr(module, "scenario"):
                     observed = module.scenario(f, T)
@@ -321,6 +324,11 @@ def check_program(
         compiled_parts[config.name] = compiled.compiled
         values = not (plain.random_draws and config.own_random)
         mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values)
+        if values and any(_shows_no_error_in_float64(m) for m in mismatches):
+            stage("uncompiled")
+            nudged = [run_program(program, device, seed=seed, inference=config.inference, nudge=n) for n in NUDGES]
+            moved = [run.leaves for run in nudged if run.leaves is not None]
+            mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values, moved)
         if mismatches:
             severity = "gross" if any(m.severity == "gross" for m in mismatches) else "precision"
             findings.append(
@@ -355,6 +363,12 @@ def check_program(
         compiled=compiled_parts,
         random=eager.random_draws,
     )
+
+
+def _shows_no_error_in_float64(mismatch: Mismatch) -> bool:
+    """Return whether a difference of float64 values has no measure of rounding, since the program runs in float64."""
+    number = mismatch.kind == "python" and mismatch.error is not None
+    return number or (mismatch.kind == "value" and mismatch.dtype in ("float64", "complex128"))
 
 
 def _no_stage(name: str) -> None:

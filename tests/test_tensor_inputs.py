@@ -145,3 +145,17 @@ def test_an_unknown_value_profile_is_refused():
 def test_a_tpu_check_keeps_its_tensors_on_the_cpu():
     assert tensor_device("tpu") == "cpu" and tensor_device("cuda") == "cuda"
     assert TensorFactory("tpu").randn(2, 3).device.type == "cpu"
+
+
+def test_a_nudge_moves_float64_values_by_one_step_and_draws_the_same_numbers():
+    def draw(nudge):
+        torch.manual_seed(0)
+        T = TensorFactory("cpu", nudge=nudge)
+        doubles, special = T.randn(100, dtype=torch.float64), T.tensor([0.0, float("inf")], dtype=torch.float64)
+        return doubles, special, T.randn(5)
+
+    plain, moved = draw(None), draw(1)
+    gap = ((moved[0] - plain[0]) / plain[0]).abs()
+    assert 0 < gap.max() <= 2 * torch.finfo(torch.float64).eps
+    assert torch.equal(plain[1], moved[1]) and torch.equal(plain[2], moved[2])
+    assert not torch.equal(draw(2)[0], moved[0])

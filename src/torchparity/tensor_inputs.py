@@ -23,11 +23,13 @@ class TensorFactory:
     Every run of a program draws the same values. A run of the float64 reference
     receives each floating tensor converted to float64 after its values are drawn
     in the requested dtype, therefore the reference starts from identical numbers.
+    With a nudge, a seed, each float64 value moves by one step up or down.
     """
 
-    def __init__(self, device: str = "cpu", reference: bool = False):
+    def __init__(self, device: str = "cpu", reference: bool = False, nudge: int | None = None):
         self.device = tensor_device(device)
         self.reference = reference
+        self.steps = None if nudge is None else torch.Generator().manual_seed(nudge)
 
     def dtype(self, dtype: torch.dtype) -> torch.dtype:
         """Return the dtype that this run uses in place of the requested dtype."""
@@ -41,6 +43,9 @@ class TensorFactory:
 
     def place(self, tensor: torch.Tensor, requires_grad: bool = False) -> torch.Tensor:
         """Move a CPU tensor to the run's device and dtype."""
+        if self.steps is not None and tensor.dtype in (torch.float64, torch.complex128):
+            up = torch.rand(tensor.shape, generator=self.steps) < 0.5
+            tensor = tensor * (1 + torch.where(up, 1.0, -1.0).double() * torch.finfo(torch.float64).eps)
         tensor = tensor.to(device=self.device, dtype=self.dtype(tensor.dtype))
         if requires_grad:
             tensor.requires_grad_()
