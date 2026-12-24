@@ -35,3 +35,17 @@ def test_an_output_that_views_another_output_shares_its_storage():
     for got, want in zip(found, fn(a), strict=True):
         assert got.stride() == want.stride()
         torch.testing.assert_close(got, want)
+
+
+def test_an_update_that_dynamo_writes_as_a_prim_of_inductor_reaches_onnx():
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("onnxscript")
+
+    def fn(p, step):
+        p.addcdiv_(step, step.abs() + 1, value=-0.5)
+        p.addcmul_(step, step, value=0.25)
+        return p
+
+    p, step = torch.randn(4), torch.randn(4)
+    found = torch.compile(fn, backend=onnxruntime_backend, dynamic=False)(p.clone(), step)
+    torch.testing.assert_close(found, fn(p.clone(), step))

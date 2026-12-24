@@ -3,6 +3,7 @@ from functorch.compile import make_boxed_func  # pyright: ignore[reportPrivateIm
 from torch._dynamo.backends.common import aot_autograd
 
 from torchparity.output_views import output_values, output_views, shared_view
+from torchparity.prim_decompositions import PRIM_DECOMPOSITIONS
 
 
 def _export_to_onnxruntime(graph, example_inputs):
@@ -31,7 +32,7 @@ def _export_to_onnxruntime(graph, example_inputs):
 
 
 # AOTAutograd keeps the mutations of the inputs and the outputs that view inputs, which an ONNX model cannot express.
-_AUTOGRAD_BACKEND = aot_autograd(fw_compiler=_export_to_onnxruntime)
+_AUTOGRAD_BACKEND = aot_autograd(fw_compiler=_export_to_onnxruntime, decompositions=PRIM_DECOMPOSITIONS)
 
 
 def onnxruntime_backend(graph, example_inputs):

@@ -7,10 +7,10 @@ from functorch.compile import make_boxed_func  # pyright: ignore[reportPrivateIm
 from jax.experimental import topologies
 from jax.sharding import SingleDeviceSharding
 from torch._dynamo.backends.common import aot_autograd
-from torch._inductor.inductor_prims import fma
 from torch._subclasses.fake_tensor import unset_fake_temporarily
 
 from torchparity.output_views import input_views, output_values, output_views, shared_view, view_of_input
+from torchparity.prim_decompositions import PRIM_DECOMPOSITIONS
 
 try:
     import torchax
@@ -32,8 +32,6 @@ torch.backends.mha.set_fastpath_enabled(True)
 _ENV = torchax.default_env()
 # torchax names its own device jax and treats a CPU tensor as one that leaves JAX.
 _JAX = torch.device("jax")
-# Dynamo writes addcdiv_ and addcmul_ with a value as this prim of Inductor for every backend.
-_DECOMPOSITIONS = {fma: lambda a, b, c: a * b + c}
 
 
 class TpuCompileFailed(Exception):
@@ -49,7 +47,7 @@ def torchax_backend(graph, example_inputs, options: dict | None = None):
     compiler = partial(_compile_graph, **(options or {}))
     # Without its updates in the graph, AOTAutograd rejects an update of a view of a leaf, which inductor accepts.
     compile_graph = aot_autograd(
-        fw_compiler=compiler, decompositions=_DECOMPOSITIONS, keep_inference_input_mutations=True
+        fw_compiler=compiler, decompositions=PRIM_DECOMPOSITIONS, keep_inference_input_mutations=True
     )
     return compile_graph(graph, example_inputs)
 
