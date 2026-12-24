@@ -151,6 +151,16 @@ def test_random_operators_run_again_without_leaking_jax_tracers():
     assert all(((t >= 0) & (t < 1)).all() for t in (first, second))
 
 
+def test_an_update_that_dynamo_writes_as_a_prim_of_inductor_runs_in_jax():
+    def fn(p, step):
+        p.addcdiv_(step, step.abs() + 1, value=-0.5)
+        p.addcmul_(step, step, value=0.25)
+        return p
+
+    p, step = torch.randn(4), torch.randn(4)
+    assert torch.allclose(compiled(fn, p.clone(), step), fn(p.clone(), step), atol=1e-6)
+
+
 def test_an_operator_without_a_jax_lowering_fails_with_its_name():
     with pytest.raises(Exception, match="aten::special_airy_ai"):
         compiled(torch.special.airy_ai, torch.randn(3))
