@@ -742,3 +742,11 @@ def test_check_out_names_the_folder_of_a_program_whose_name_holds_spaces_with_pl
     assert main(["check", str(program), "--configs", "eager", "--out", str(tmp_path / "run")]) == 5
     [folder] = (tmp_path / "run" / "crashes").iterdir()
     assert re.fullmatch(r"check-cpu-my-prog-1--[0-9a-f]{8}", folder.name)
+
+
+def test_summary_skips_a_line_that_is_no_text(tmp_path, capsys):
+    with (tmp_path / "results.jsonl").open("wb") as results:
+        results.write(b'\xff\xfe\x00\n{"family": "python", "seed": 1, "status": "ok"}\n')
+    assert main(["summary", str(tmp_path)]) == 0
+    printed = capsys.readouterr()
+    assert "ok 1" in printed.out and "skipped line 1" in printed.err
