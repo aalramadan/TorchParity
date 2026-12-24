@@ -182,9 +182,10 @@ def test_rendered_default_program_runs_without_the_tensor_factory(tmp_path):
     assert uncompiled == compiled
 
 
-def test_a_rendered_tpu_finding_keeps_its_tensors_on_the_cpu_and_runs_torchax():
+def test_a_rendered_tpu_finding_keeps_its_tensors_on_the_cpu_and_runs_torchax_on_the_tpu():
     script = render_repro(PROGRAM, "torchax", "tpu", "[0]['out'][0]", "value")
-    assert "'tpu'" not in script and "backend='torchparity_torchax'" in script
+    call = "torch.compile(fn, backend='torchparity_torchax', dynamic=False, options={'platform': 'tpu'})"
+    assert call in script and script.count("'tpu'") == 1
 
 
 def test_rendered_scenario_program_with_module_state_runs_each_run_in_a_fresh_module(tmp_path):

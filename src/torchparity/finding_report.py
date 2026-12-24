@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from torchparity.child_check import check_in_child, child_environment
-from torchparity.compile_configs import CONFIGS
+from torchparity.compile_configs import CONFIGS, config_on
 from torchparity.finding_causes import cause_key, differing_call
 from torchparity.findings import group_findings, saved_target, target_of, verdict_of
 from torchparity.fuzz import recheck_command
@@ -141,7 +141,7 @@ def write_report(folder: Path, builds: dict[str, dict]) -> Path:
         f"# {title(stage, target, source, difference)}",
         "",
         f"The script below runs the program without compilation and with "
-        f"`{compile_call(CONFIGS[target.config])}` on {target.device} and prints both results.",
+        f"`{compile_call(config_on(target.config, target.device))}` on {target.device} and prints both results.",
         "",
         "```python",
         script.read_text().rstrip(),

@@ -132,6 +132,11 @@ SAMPLED = "inductor-compiled-autograd"
 SAMPLED_SHARE = 0.05
 
 
+def config_on(name: str, device: str) -> Config:
+    """Return the configuration that a check of this name runs on a device."""
+    return ON_TPU if device == "tpu" else CONFIGS[name]
+
+
 def resolve_configs(names: list[str], device: str) -> list[Config]:
     """Return the configurations with these names that apply to the device."""
     unknown = [n for n in names if n not in CONFIGS]

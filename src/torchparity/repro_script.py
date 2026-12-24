@@ -1,7 +1,7 @@
 import ast
 import inspect
 
-from torchparity.compile_configs import CONFIGS, Config
+from torchparity.compile_configs import Config, config_on
 from torchparity.finding_causes import path_tokens
 from torchparity.reduce import _python_literal
 from torchparity.tensor_inputs import SPECIAL_VALUES, float_profile, tensor_device
@@ -233,7 +233,7 @@ def render_repro(
     A random program runs under Inductor with the random numbers of the uncompiled run. The script tells a
     difference from rounding by the error that torchparity allowed at the worst element.
     """
-    config = CONFIGS[config_name]
+    config = config_on(config_name, device)
     if random and config.backend == "inductor":
         config = config.with_fallback_random()
     tree = ast.parse(source)
