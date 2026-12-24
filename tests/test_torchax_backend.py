@@ -15,6 +15,7 @@ from torchparity.run_folder import read_results
 from torchparity.worker import run_job
 
 torchax_backend = pytest.importorskip("torchparity.torchax_backend", reason="the torchax extra is not installed")
+jax = pytest.importorskip("jax")
 needs_libtpu = pytest.mark.skipif(importlib.util.find_spec("libtpu") is None, reason="libtpu is not installed")
 PYPROJECT = Path(__file__).parents[1] / "pyproject.toml"
 
@@ -159,6 +160,24 @@ def test_loading_the_backend_keeps_torch_compile_and_the_attention_fast_path_of_
     assert torch.backends.mha.get_fastpath_enabled()
     torch._dynamo.reset()
     assert torch.equal(torch.compile(torch.sin, backend="aot_eager")(torch.ones(2)), torch.ones(2).sin())
+
+
+def test_products_and_convolutions_ask_a_tpu_for_the_full_precision_of_float32(monkeypatch):
+    def fn(x, weights):
+        return x @ x.t(), torch.nn.functional.conv1d(x[None], weights)
+
+    lowered = []
+    compile_lowered = jax.stages.Lowered.compile
+
+    def record(self):
+        lowered.append(self.as_text())
+        return compile_lowered(self)
+
+    monkeypatch.setattr(jax.stages.Lowered, "compile", record)
+    compiled(fn, torch.randn(3, 3), torch.randn(2, 3, 2))
+
+    contractions = [line for line in lowered[0].splitlines() if "dot_general" in line or "convolution" in line]
+    assert len(contractions) == 2 and all("HIGHEST" in line for line in contractions)
 
 
 @needs_libtpu
