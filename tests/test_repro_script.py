@@ -390,3 +390,88 @@ def test_rendered_script_keeps_the_constants_imports_and_calls_that_its_program_
     done = run_script(script, tmp_path)
     assert done.returncode == 0, done.stderr[-500:]
     assert "uncompiled result" in done.stdout
+
+
+COMPILING = "torch.compiler.is_compiling()"
+DAMAGED = """import torch
+
+class Box:
+    def __init__(self, value):
+        self.value = value
+
+def fn(x):
+    y = x * 1.1
+    return {returned}
+
+def inputs(T):
+    return (T.tensor({values}),)
+"""
+
+
+@pytest.mark.parametrize(
+    ("returned", "values", "path", "kind", "allowed"),
+    [
+        # A float64 error that the default tolerance of torch.testing would accept.
+        ("y * (1 + 1e-9 * BUG)", "[1.0, 2.0], dtype=torch.float64", "[0]['out']", "value", 4e-15),
+        ("y * (1 + 3e-6 * BUG)", "[1.0, 2.0]", "[0]['out']", "value", 2e-6),
+        ("(y, torch.tensor(2) if BUG else 4294967298)", "[1.0]", "[0]['out'][1]", "value", None),
+        ("(y, Box(3 + BUG))", "[1.0]", "[0]['out'][1]", "python", None),
+        ("(y, {2, 1 + BUG})", "[1.0]", "[0]['out'][1]", "python", None),
+        ("(y, 1.5 + BUG)", "[1.0]", "[0]['out'][1]", "python", 1e-9),
+        ("y * 0.0 * (1 - 2 * BUG)", "[1.0]", "[0]['out']", "signed-zero", None),
+    ],
+)
+def test_rendered_script_exits_with_1_while_the_bug_shows_and_with_0_without_it(
+    returned, values, path, kind, allowed, tmp_path
+):
+    for bug, code in ((COMPILING, 1), ("False", 0)):
+        source = DAMAGED.format(returned=returned.replace("BUG", bug), values=values)
+        done = run_script(render_repro(source, "eager", "cpu", path, kind, allowed=allowed), tmp_path)
+        assert done.returncode == code and "Traceback" not in done.stderr, (bug, done.stdout, done.stderr[-500:])
+
+
+RAISING = """import torch
+
+def fn(x):
+    y = x + 1
+    return y[7]
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+RAISES_ANOTHER = """import torch
+
+def fn(x):
+    compiling = torch.compiler.is_compiling()
+    y = x + 1
+    torch._dynamo.graph_break()
+    raise (TypeError if compiling else ValueError)("no")
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def test_rendered_script_of_another_exception_exits_with_0_once_both_runs_raise_the_same(tmp_path):
+    done = run_script(render_repro(RAISING, "eager", "cpu", "", "exception"), tmp_path)
+    assert done.returncode == 0 and done.stdout.count("run raised ('IndexError'") == 2, done.stderr[-500:]
+    done = run_script(render_repro(RAISES_ANOTHER, "eager", "cpu", "", "exception"), tmp_path)
+    assert done.returncode == 1 and "compiled run raised ('TypeError', 'no')" in done.stdout, done.stdout
+
+
+def test_rendered_script_agrees_within_the_allowed_error_and_ignores_the_printed_digits(tmp_path, capsys):
+    text = render_repro(PROGRAM, "aot_eager", "cpu", "[0]['out'][0]", "value", allowed=1e-3)
+    namespace, _ = run_in_process(text, tmp_path, capsys)
+    differs = namespace["differs"]
+    assert not differs(torch.tensor([0.12345]), torch.tensor([0.12355]))
+    assert differs(torch.tensor([0.12345]), torch.tensor([0.12445]))
+    assert differs(torch.tensor([float("inf")]), torch.tensor([1.0]))
+    assert not differs({"a": [float("nan")]}, {"a": [float("nan")]})
+
+
+def test_rendered_compiled_autograd_script_of_an_accepted_invalid_input_ends_without_an_error(tmp_path):
+    text = render_repro(RAISES_IN_BOTH_RUNS, "inductor-compiled-autograd", "cpu", "", "accepts-invalid")
+    done = run_script(text, tmp_path)
+    assert done.returncode == 0, done.stderr[-500:]

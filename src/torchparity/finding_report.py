@@ -124,10 +124,11 @@ def write_report(folder: Path, builds: dict[str, dict]) -> Path:
     verdict = verdict_of(folder)
     target, source, record = report_target(folder)
     difference = record.get("difference") or matching_difference(verdict, target)
-    path = (difference or {}).get("path", "") if isinstance(difference, dict) else ""
+    shown = difference if isinstance(difference, dict) else {}
+    path, allowed = shown.get("path", ""), shown.get("allowed")
     script = folder / SCRIPT
     random = bool(verdict.get("random"))
-    write_text(script, render_repro(source, target.config, target.device, path, target.kind, random))
+    write_text(script, render_repro(source, target.config, target.device, path, target.kind, random, allowed))
     stage, _, _ = cause_key(verdict, target, record, source)
     configs = showing_configs(folder, verdict, target)
     first = configs[0]

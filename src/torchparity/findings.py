@@ -266,9 +266,11 @@ def reduce_finding(
     if target.kind.startswith(CRASH):
         record["frames"] = crash_frames(reduced, target)
     write_json(folder / "reduced.json", record)
-    path = (record["difference"] or {}).get("path", "")
+    difference = record["difference"] or {}
+    path, allowed = difference.get("path", ""), difference.get("allowed")
     random = bool(verdict_of(folder).get("random"))
-    write_text(folder / "repro.py", render_repro(reduced, target.config, target.device, path, target.kind, random))
+    script = render_repro(reduced, target.config, target.device, path, target.kind, random, allowed)
+    write_text(folder / "repro.py", script)
     ending = ", stopped at the time limit" if limited.stopped else ""
     print(
         f"reduced {folder.name}: {record['lines']} lines, {reducer.checks} checks, {record['seconds']} s{ending}",
