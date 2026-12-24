@@ -10,7 +10,7 @@ import torch
 from torch._dynamo.exc import TorchDynamoException
 from torch._dynamo.utils import counters
 
-from torchparity.compare import Mismatch, compare_runs
+from torchparity.compare import Mismatch, compare_runs, exceeds_float32, explained_by_tpu
 from torchparity.compile_configs import Config
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
@@ -346,13 +346,16 @@ def check_program(
                 break
             continue
         compiled_parts[config.name] = compiled.compiled
-        values = not (plain.random_draws and config.own_random)
+        beyond_tpu = device == "tpu" and exceeds_float32(plain.leaves)
+        values = not (plain.random_draws and config.own_random) and not beyond_tpu
         mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values)
         if values and any(_may_be_amplified_rounding(m) for m in mismatches):
             stage("uncompiled")
             nudged = [run_program(program, tensors, seed=seed, inference=config.inference, nudge=n) for n in NUDGES]
             moved = [run.leaves for run in nudged if run.leaves is not None]
             mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values, moved)
+        if device == "tpu":
+            mismatches = [m for m in mismatches if not explained_by_tpu(m)]
         if mismatches:
             severity = "gross" if any(m.severity == "gross" for m in mismatches) else "precision"
             findings.append(

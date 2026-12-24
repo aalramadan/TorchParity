@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from torchparity.compare import compare_runs, compare_tensor
+from torchparity.compare import compare_runs, compare_tensor, exceeds_float32, explained_by_tpu
 from torchparity.tensor_inputs import TensorSnapshot, snapshot
 from torchparity.value_paths import Leaf, flatten
 
@@ -492,6 +492,39 @@ def test_float64_values_on_the_float32_grid_are_judged_at_the_tolerance_of_float
     off_grid = compare_runs([Leaf("a", "float", 1 / 3)], [Leaf("a", "float", 1 / 3 + 2.4e-7)], None)
     wrong = compare_runs([Leaf("a", "float", eager)], [Leaf("a", "float", -3.25)], [Leaf("a", "float", eager)])
     assert [m.path for m in off_grid + wrong] == ["a", "a"]
+
+
+def difference(uncompiled, compiled):
+    runs = [flatten(snapshot([value])) for value in (uncompiled, compiled)]
+    return compare_runs(*runs, None)[0]
+
+
+def test_the_48_bits_that_a_tpu_keeps_of_float64_explain_a_difference():
+    thirds = torch.tensor([1 / 3, 2 / 3], dtype=torch.float64)
+    for number in (thirds, thirds * 1j, 1 / 3):
+        assert explained_by_tpu(difference(number, number * (1 + 2.0**-46)))
+        assert not explained_by_tpu(difference(number, number * (1 + 2.0**-40)))
+
+
+def test_a_tpu_flushes_float64_values_below_the_smallest_normal_number_of_float32():
+    small, large = (torch.tensor([value, 3 * value], dtype=torch.float64) for value in (1e-300, 1e-30))
+    assert explained_by_tpu(difference(small, 0 * small))
+    assert not explained_by_tpu(difference(large, 0 * large))
+
+
+def test_a_difference_of_float32_or_of_another_kind_is_not_explained_by_the_float64_of_a_tpu():
+    float32 = torch.tensor([1 / 3, 2 / 3])
+    wrong = float32 * (1 + 2.0**-18)
+    pairs = [(float32, wrong), (float32.double(), wrong.double()), (float32.double(), float32)]
+    pairs += [(float32.double(), float32.double() * math.nan), (1, 2), ("a", "b")]
+    assert not [pair for pair in pairs if explained_by_tpu(difference(*pair))]
+
+
+def test_only_finite_float64_values_beyond_the_largest_float32_exceed_its_range():
+    large = torch.tensor([1.0, 1e39], dtype=torch.float64)
+    within = [large[:1] * math.inf, large[:1], torch.tensor([3e38]), torch.empty(0), 1.0, "text", 10**60]
+    assert all(exceeds_float32(flatten(snapshot([value]))) for value in (large, large * 1j, 1e39))
+    assert not exceeds_float32(flatten(snapshot(within)))
 
 
 def test_a_python_number_that_becomes_a_tensor_of_another_value_is_a_value_difference():

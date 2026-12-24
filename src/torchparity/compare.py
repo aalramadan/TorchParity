@@ -17,6 +17,9 @@ FAR_SHARE = 1e-2
 CANCELLED = 2.0**-20
 GROSS = {torch.float16: 5e-2, torch.bfloat16: 5e-2}
 GROSS_DEFAULT = 1e-2
+# A TPU holds a float64 number as two float32 numbers, which keep about 48 of its 53 bits and the range of float32.
+TPU_FLOAT64_STEPS = 2.0**5
+_FLOAT32 = torch.finfo(torch.float32)
 _REAL = {torch.complex64: torch.float32, torch.complex128: torch.float64}
 _NARROWER = {torch.float64: torch.float32, torch.complex128: torch.complex64}
 
@@ -114,6 +117,37 @@ def compare_runs(
     if [leaf.path for leaf in eager] != [leaf.path for leaf in compiled]:
         found.append(_structure(eager, compiled))
     return found
+
+
+def exceeds_float32(leaves: list[Leaf]) -> bool:
+    """Return whether a finite float64 number of a run lies beyond the range of float32, that of float64 on a TPU."""
+    return any(bool((_finite_float64(leaf).abs() > _FLOAT32.max).any()) for leaf in leaves)
+
+
+def _finite_float64(leaf: Leaf) -> torch.Tensor:
+    numbers = torch.empty(0)
+    if leaf.kind in ("float", "complex"):
+        numbers = _number_tensor(leaf.value)
+    elif leaf.kind == "tensor" and leaf.value.tensor.dtype in _NARROWER:
+        numbers = leaf.value.tensor
+        numbers = torch.view_as_real(numbers) if numbers.is_complex() else numbers
+    return numbers[torch.isfinite(numbers)]
+
+
+def explained_by_tpu(mismatch: Mismatch) -> bool:
+    """Return whether the float64 arithmetic of a TPU explains a difference between finite float64 numbers.
+
+    It rounds to fewer bits than a CPU and flushes numbers below the smallest normal number of float32 to zero.
+    """
+    if mismatch.error is None or mismatch.allowed is None:
+        return False
+    if mismatch.dtype not in ("float64", "complex128") and mismatch.kind != "python":
+        return False
+    values = torch.tensor([mismatch.uncompiled, mismatch.compiled], dtype=torch.float64)
+    # Two numbers of float32 were judged by the steps of float32, which a TPU keeps.
+    if bool((values.float().double() == values).all()):
+        return False
+    return mismatch.error <= max(TPU_FLOAT64_STEPS * mismatch.allowed, ULPS * _FLOAT32.tiny)
 
 
 def _structure(eager: list[Leaf], compiled: list[Leaf]) -> Mismatch:

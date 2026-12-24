@@ -9,8 +9,10 @@ import torch
 from simulated_tpu import simulate_tpu
 
 from torchparity import compile_configs, preflight
+from torchparity.check_program import check_program
 from torchparity.cli import main
-from torchparity.compile_configs import CONFIGS, ON_TPU
+from torchparity.compile_configs import CONFIGS, ON_TPU, resolve_configs
+from torchparity.program_loader import Program
 from torchparity.run_folder import read_results
 from torchparity.worker import run_job
 
@@ -236,6 +238,30 @@ def test_a_tpu_job_compares_torchax_on_the_device_with_the_uncompiled_run_on_the
 
     assert result["device"] == "tpu" and result["verdict"]["status"] == "ok", result["verdict"]
     assert platforms and set(platforms) == {"tpu"}
+
+
+FLOAT64 = """
+import torch
+
+def fn(x):
+    return x.exp(), x * SCALE
+
+def inputs(T):
+    return (T.randn(5, dtype=torch.float64),)
+"""
+
+
+@pytest.mark.parametrize(
+    ("scale", "error", "status"), [(3, 2.0**-46, "ok"), (3, 2.0**-40, "mismatch"), (1e200, 1.0, "ok")]
+)
+def test_float64_on_a_tpu_is_judged_by_the_bits_and_the_range_that_it_keeps(monkeypatch, scale, error, status):
+    devices, to_torch = torchax_backend.jax.devices, torchax_backend.mappings.j2t
+    monkeypatch.setattr(torchax_backend.jax, "devices", lambda name=None: devices("cpu"))
+    monkeypatch.setattr(torchax_backend.mappings, "j2t", lambda out, **kwargs: to_torch(out, **kwargs) * (1 + error))
+    program = Program(FLOAT64.replace("SCALE", str(scale)))
+
+    assert check_program(program, "tpu", resolve_configs(["torchax"], "tpu")).status == status
+    assert check_program(program, "cpu", resolve_configs(["torchax"], "cpu")).status == "mismatch"
 
 
 @needs_libtpu
