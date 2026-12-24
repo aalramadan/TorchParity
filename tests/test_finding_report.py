@@ -152,7 +152,7 @@ def test_report_names_the_result_of_each_other_build(tmp_path, monkeypatch):
     folder = add_case(tmp_path, "value")
     gone = {"status": "ok", "verdict": {"status": "ok", "findings": []}}
     monkeypatch.setattr(finding_report, "check_in_child", lambda items, path: ({}, [gone]))
-    monkeypatch.setattr(finding_report, "run_script", lambda script, python_path="": "output")
+    monkeypatch.setattr(finding_report, "run_script", lambda script, device, python_path="": "output")
     report = write_report(folder, {"nightly": {"paths": "/n", "torch": "2.17"}}).read_text()
     assert "With nightly (2.17) the program does not show the difference (status ok)." in report
 
