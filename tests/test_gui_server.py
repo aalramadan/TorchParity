@@ -200,7 +200,7 @@ def test_groups_route_groups_the_reduced_findings_when_triage_wrote_no_groups_js
     data = get_json(server, "/api/groups?run=iree-cpu")
     assert data["source"] == "reduced findings"
     causes = {(g["kind"], g["cause"]) for g in data["groups"]}
-    assert ("value out", "log2") in causes and ("type probe", "Tuple") in causes
+    assert ("value out", "log2") in causes and ("type probe", "softmax") in causes
     assert all(g["config"] == "iree" and g["triage"] is None for g in data["groups"])
     folders = [f["folder"] for f in data["findings"]]
     assert folders[0].startswith("findings/") and folders[-1].startswith("crashes/")
