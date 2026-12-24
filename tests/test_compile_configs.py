@@ -5,7 +5,9 @@ import sys
 import pytest
 import torch
 
+from torchparity.check_program import check_program
 from torchparity.compile_configs import CONFIGS, TPU_TOPOLOGY_VARIABLE, resolve_configs, sampled_configs
+from torchparity.program_loader import Program
 
 
 def test_only_freezing_and_the_compilers_for_deployment_run_without_grad():
@@ -136,6 +138,18 @@ def test_tvm_and_iree_compile_a_function_without_grad(name, package):
         found = CONFIGS[name].compile(fn)(x, y)
 
     assert torch.allclose(found, fn(x, y), atol=1e-6)
+
+
+def test_a_subnormal_number_that_iree_flushes_to_zero_is_no_difference():
+    pytest.importorskip("iree.turbine")
+    source = (
+        "import torch\n\n\ndef fn(x, y):\n    return x * y, x > 0\n\n\n"
+        "def inputs(T):\n    return T.tensor([3e-39, 2.0]), T.tensor([0.5, 0.5])\n"
+    )
+
+    verdict = check_program(Program(source), "cpu", [CONFIGS["iree"]])
+
+    assert verdict.status == "ok", verdict.findings
 
 
 def test_halide_generates_the_kernels_of_inductor():

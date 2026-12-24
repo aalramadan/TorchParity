@@ -31,7 +31,7 @@ class Config:
     tpu_only: bool = False
     # Compiled code that draws its own random numbers cannot match the values of the uncompiled run.
     own_random: bool = False
-    # The compiled code sets each number below the smallest normal number of its type to zero, as XLA does.
+    # The compiled code sets each number below the smallest normal number of its type to zero, as XLA and IREE do.
     flushes_subnormals: bool = False
     fullgraph: bool = False
     compiled_autograd: bool = False
@@ -116,6 +116,7 @@ CONFIGS = {
             cpu_only=True,
             inference=True,
             own_random=True,
+            flushes_subnormals=True,
             restart_after_failed_call=True,
         ),
         Config(
