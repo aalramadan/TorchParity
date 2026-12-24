@@ -41,6 +41,15 @@ function runsTable(data) {
   return table("data runs", ["Run", "Family", "PyTorch", "Started", "Programs", "By status", "Saved", "State"], rows);
 }
 
+// Keeps the keyboard focus on the link of a run whose row the new table replaces.
+function replaceTable(body, fresh) {
+  const focused = body.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
+  body.replaceChildren(fresh);
+  if (focused) {
+    [...body.querySelectorAll("a")].find((anchor) => anchor.getAttribute("href") === focused)?.focus();
+  }
+}
+
 export async function renderRuns(view) {
   const data = await getJSON("/api/runs");
   if (!view.current()) {
@@ -59,11 +68,16 @@ export async function renderRuns(view) {
   if (!live) {
     return;
   }
+  let shown = JSON.stringify(data);
   const timer = setInterval(async () => {
     try {
       const fresh = await getJSON("/api/runs");
       if (view.current()) {
-        body.replaceChildren(runsTable(fresh));
+        const text = JSON.stringify(fresh);
+        if (text !== shown) {
+          shown = text;
+          replaceTable(body, runsTable(fresh));
+        }
         view.showError(null);
       }
     } catch (error) {
