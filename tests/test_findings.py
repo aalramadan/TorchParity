@@ -13,6 +13,7 @@ from torchparity.findings import (
     PER_GROUP,
     SAME_GROUP,
     cluster_key,
+    complete_reductions,
     finding_folders,
     group_findings,
     reduce_plan,
@@ -151,6 +152,26 @@ def test_finding_folders_skip_a_damaged_verdict_and_name_it(tmp_path, capsys):
     assert str(damaged / "verdict.json") in capsys.readouterr().err
 
 
+def test_a_folder_without_its_program_is_skipped_and_named(tmp_path, monkeypatch, capsys):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    add_finding(tmp_path, "a", SIN)
+    emptied = add_finding(tmp_path, "b", SIN)
+    (emptied / "program.py").unlink()
+    assert [d["folder"] for d in reduce_run(tmp_path, workers=1)] == ["a"]
+    assert f"skipped {emptied}: the folder holds no program.py" in capsys.readouterr().out
+
+
+def test_a_reduction_whose_program_is_missing_leaves_the_groups_and_runs_again(tmp_path, monkeypatch):
+    use_backend(monkeypatch, "sin_wrong")
+    inline_pool(monkeypatch)
+    folder = add_finding(tmp_path, "a", SIN)
+    reduce_run(tmp_path, workers=1)
+    (folder / "reduced.py").unlink()
+    assert group_findings(tmp_path) == [] and complete_reductions(tmp_path) == 0
+    assert [d["folder"] for d in reduce_run(tmp_path, workers=1)] == ["a"] and (folder / "reduced.py").exists()
+
+
 def test_reduce_run_reduces_a_saved_crash_and_groups_it_by_its_innermost_frames(tmp_path, monkeypatch):
     monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: CrashingPool())
     monkeypatch.setattr(findings, "crash_frames", lambda source, target: ["_ops.py:__call__", "wrappers.py:forward"])
@@ -249,13 +270,14 @@ def test_reduce_run_stops_at_its_time_limit_and_leaves_the_findings_it_did_not_s
     use_backend(monkeypatch, "sin_wrong")
     inline_pool(monkeypatch)
     monkeypatch.setattr(findings, "time", SteppingClock())
-    first, second = add_finding(tmp_path, "a", SIN), add_finding(tmp_path, "b", SIN)
-    done = reduce_run(tmp_path, workers=1, per_group=None, minutes=0.1)
+    run = tmp_path / "a run"
+    first, second = add_finding(run, "a", SIN), add_finding(run, "b", SIN)
+    done = reduce_run(run, workers=1, per_group=None, minutes=0.1)
     record = json.loads((first / "reduced.json").read_text())
     assert [d["folder"] for d in done] == ["a"] and record["reproduced"] and record["stopped_at_limit"]
     assert (first / "reduced.py").exists() and not (second / "reduced.json").exists()
     out = capsys.readouterr().out
-    assert f"stopped at the limit of 0.1 minutes; torchparity reduce {tmp_path} reduces the 1 finding left" in out
+    assert f"stopped at the limit of 0.1 minutes; torchparity reduce '{run}' reduces the 1 finding left" in out
 
 
 def test_reduce_run_counts_one_finding_and_one_worker_in_the_singular(tmp_path, monkeypatch, capsys):
@@ -295,7 +317,7 @@ def test_ctrl_c_during_reduce_stops_the_reduction_in_progress_and_saves_nothing_
         if thread is not threading.main_thread():
             thread.join(120)
     assert len(sent) <= 2 and not (folder / "reduced.json").exists()
-    assert "stopping the reductions in progress" in capsys.readouterr().out
+    assert "stopping the reductions in progress\n" in capsys.readouterr().out
 
 
 def add_timeout(run, name: str = "tensor-cpu-4"):

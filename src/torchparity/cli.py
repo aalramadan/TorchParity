@@ -23,6 +23,7 @@ from torchparity.findings import (
     finding_folders,
     group_findings,
     reduce_run,
+    reduction_of,
     triage_groups,
 )
 from torchparity.found_bugs import FOUND_BUGS, PRESENT, probe_states
@@ -683,7 +684,7 @@ def print_verdict(verdict: dict) -> None:
     elif verdict.get("eager_error"):
         print(f"  the uncompiled run raised {verdict['eager_error']}")
     if verdict.get("random"):
-        print("  the program draws random numbers; Inductor runs with fallback_random, other configurations skip")
+        print("  the program draws random numbers; fallback_random gives Inductor those of the uncompiled run")
     for name, parts in verdict.get("compiled", {}).items():
         graphs, breaks = parts["graphs"], parts["graph_breaks"]
         print(f"  {name:<12} compiled {counted(graphs, 'graph')} with {counted(breaks, 'graph break')}")
@@ -768,7 +769,7 @@ def print_summary(run: Path) -> int:
     if timeouts:
         print(timeout_line(timeouts))
     folders = [run / r["folder"] for r in records if r.get("folder") and r["status"] != "timeout"]
-    if any(not (folder / "reduced.json").exists() for folder in folders):
+    if any(reduction_of(folder) is None for folder in folders):
         print(f"next: torchparity reduce {quoted(run)}")
     elif folders:
         print(f"next: torchparity groups {quoted(run)}")

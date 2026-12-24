@@ -140,6 +140,13 @@ def test_normalized_exception_merges_messages_that_differ_only_in_generated_file
     assert normalized_exception(first) == normalized_exception(second)
 
 
+def test_normalized_exception_merges_messages_that_differ_only_in_an_address():
+    message = "4*s92 is not tracked with proxy for <torch.fx.PythonKeyTracer object at 0x7c5a6d99af90>"
+    first = {"type": "RuntimeError", "message": message, "where": "a:b"}
+    second = {**first, "message": message.replace("0x7c5a6d99af90", "0x75936ef3c590")}
+    assert normalized_exception(first) == normalized_exception(second)
+
+
 @pytest.mark.parametrize(
     ("config", "stage"), [("inductor-dynamic", "Inductor"), ("openvino", "OpenVINO"), ("onnxruntime", "ONNX Runtime")]
 )

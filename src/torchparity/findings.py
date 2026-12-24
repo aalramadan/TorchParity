@@ -14,7 +14,7 @@ from torchparity.found_bugs import matching_bug
 from torchparity.fuzz import FINDING_FOLDERS, counted, timeout_folders, timeout_line
 from torchparity.reduce import CRASH, Reducer, Target, matching_difference
 from torchparity.repro_script import render_repro
-from torchparity.run_folder import read_json, write_json, write_text
+from torchparity.run_folder import quoted, read_json, write_json, write_text
 from torchparity.triage import check_with_build, primary_target, triage
 from torchparity.worker_pool import WorkerPool
 
@@ -38,6 +38,14 @@ def finding_folders(run: Path) -> list[Path]:
 def verdict_of(folder: Path) -> dict:
     """Return the saved verdict of a finding folder, or an empty verdict when it is damaged."""
     return read_json(folder / "verdict.json") or {}
+
+
+def reduction_of(folder: Path) -> dict | None:
+    """Return the record of the reduction of a finding, or None without one or without its reduced program."""
+    record = read_json(folder / "reduced.json")
+    if record and record.get("reproduced") and not (folder / "reduced.py").exists():
+        return None
+    return record
 
 
 def target_of(folder: Path, verdict: dict) -> Target | None:
@@ -85,7 +93,9 @@ def reduce_plan(
     skipped: list[Path] = []
     seen: dict[tuple, int] = defaultdict(int)
     for folder in finding_folders(run):
-        record = read_json(folder / "reduced.json")
+        if not (folder / "program.py").exists():
+            continue
+        record = reduction_of(folder)
         verdict = verdict_of(folder)
         target = saved_target(folder, verdict) if record is not None else target_of(folder, verdict)
         if target is None:
@@ -165,6 +175,9 @@ def reduce_run(
     timeouts = timeout_folders(run)
     if timeouts:
         print(timeout_line(timeouts), flush=True)
+    for folder in finding_folders(run):
+        if not (folder / "program.py").exists():
+            print(f"skipped {folder}: the folder holds no program.py", flush=True)
     pools: Queue = Queue()
     for i in range(count):
         pools.put(WorkerPool(1, run / "reduce-workers" / str(i), timeout, recycle=400))
@@ -190,7 +203,7 @@ def reduce_run(
                 except KeyboardInterrupt:
                     # The threads would otherwise finish their reductions before the command ends.
                     stop.set()
-                    print("stopping the reductions in progress after their current checks", flush=True)
+                    print("stopping the reductions in progress", flush=True)
                     raise
             left = None if limit is None else limit - len(attempted)
             chosen, skipped = reduce_plan(run, left, per_group, frozenset(attempted)) if left != 0 else ([], skipped)
@@ -201,7 +214,7 @@ def reduce_run(
         left = len(reduce_plan(run, None, per_group)[0])
         if left:
             print(
-                f"stopped at the limit of {minutes:g} minutes; torchparity reduce {run} reduces the "
+                f"stopped at the limit of {minutes:g} minutes; torchparity reduce {quoted(run)} reduces the "
                 f"{counted(left, 'finding')} left",
                 flush=True,
             )
@@ -286,7 +299,7 @@ def complete_reductions(run: Path, workers: int = 2) -> int:
     """
     pending = []
     for folder in finding_folders(run):
-        record = read_json(folder / "reduced.json") or {}
+        record = reduction_of(folder) or {}
         target = saved_target(folder, verdict_of(folder)) if record.get("reproduced") else None
         if target is None or target.kind.startswith(CRASH):
             continue
@@ -336,7 +349,7 @@ def group_findings(run: Path) -> list[dict]:
     grouped: dict[tuple, list[str]] = defaultdict(list)
     first_config: dict[tuple, str] = {}
     for folder in finding_folders(run):
-        record = read_json(folder / "reduced.json") or {}
+        record = reduction_of(folder) or {}
         if not record.get("reproduced"):
             continue
         verdict = verdict_of(folder)

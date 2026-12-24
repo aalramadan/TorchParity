@@ -369,6 +369,11 @@ def test_report_refuses_a_folder_that_holds_no_finding(tmp_path, capsys):
     assert "is no finding folder" in usage_error(["report", str(tmp_path)], capsys)
 
 
+def test_report_refuses_a_finding_without_its_program(tmp_path, capsys):
+    (tmp_path / "verdict.json").write_text(json.dumps({"status": "mismatch", "findings": []}))
+    assert f"{tmp_path} holds no program.py" in usage_error(["report", str(tmp_path)], capsys)
+
+
 def timeout_folder(run):
     folder = run / "crashes" / "tensor-cpu-4"
     folder.mkdir(parents=True)
@@ -671,8 +676,17 @@ def test_summary_names_reduce_while_a_finding_lacks_its_reduction_and_groups_aft
     assert main(["summary", str(tmp_path)]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == f"next: torchparity reduce {tmp_path}"
     (folder / "reduced.json").write_text(json.dumps({"reproduced": True}))
+    (folder / "reduced.py").write_text(PROGRAM)
     assert main(["summary", str(tmp_path)]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == f"next: torchparity groups {tmp_path}"
+
+
+def test_a_verdict_on_random_numbers_speaks_of_a_skip_only_where_a_configuration_skips(capsys):
+    verdict = {"status": "ok", "device": "cpu", "seconds": 1.0, "random": True, "findings": []}
+    cli.print_verdict(verdict)
+    assert "skip" not in capsys.readouterr().out
+    cli.print_verdict({**verdict, "skipped": [{"config": "export", "reason": "another order"}]})
+    assert "export       skipped  another order" in capsys.readouterr().out
 
 
 def test_every_command_limits_inductor_to_one_compile_thread_in_its_children(tmp_path, monkeypatch):

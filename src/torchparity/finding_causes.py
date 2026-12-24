@@ -228,7 +228,7 @@ def _last_operation(fn: ast.FunctionDef, classes: dict) -> str:
 
 def normalized_exception(cause: dict) -> str:
     """Return the innermost exception of a compile error without names, numbers, paths, and hashes."""
-    message = re.sub(r"(/[\w.+-]+)+/([\w.+-]+)", r"\2", cause.get("message", ""))
+    message = re.sub(r"(/[\w.+-]+)+/([\w.+-]+)", r"\2", normalize_repr(cause.get("message", "")))
     # Inductor names its generated files by a hash of letters and digits.
     message = re.sub(r"\b[0-9a-zA-Z]{20,}\b|\b[0-9a-f]{12,}\b", "<hash>", message)
     message = re.sub(r"'[^']*'|\"[^\"]*\"", "'<name>'", message)

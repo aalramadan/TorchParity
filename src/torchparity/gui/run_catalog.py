@@ -5,7 +5,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from torchparity.findings import group_findings
+from torchparity.findings import group_findings, reduction_of
 from torchparity.fuzz import FINDING_FOLDERS
 from torchparity.gui.results_follower import ResultsFollower, writer_alive
 from torchparity.run_folder import RESULTS, RUN_RECORD, read_json
@@ -116,7 +116,7 @@ class RunCatalog:
             folder = record.get("folder")
             if finding_path(served.path, folder) is None:
                 continue
-            reduced = read_json(served.path / folder / "reduced.json")
+            reduced = reduction_of(served.path / folder)
             findings.append(
                 {
                     "folder": folder,

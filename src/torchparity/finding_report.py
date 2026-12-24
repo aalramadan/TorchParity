@@ -8,7 +8,7 @@ from pathlib import Path
 from torchparity.child_check import check_in_child, child_environment
 from torchparity.compile_configs import CONFIGS, config_on
 from torchparity.finding_causes import cause_key, differing_call
-from torchparity.findings import group_findings, saved_target, target_of, verdict_of
+from torchparity.findings import group_findings, reduction_of, saved_target, target_of, verdict_of
 from torchparity.fuzz import recheck_command
 from torchparity.reduce import CRASH, Target, leaf_type, matching_difference
 from torchparity.repro_script import compile_call, render_repro
@@ -29,8 +29,10 @@ def report_target(folder: Path) -> tuple[Target, str, dict]:
             f"{folder} holds a check that ran out of time, with no difference to report; "
             f"recheck it with more time: {recheck_command(folder)}"
         )
-    record = read_json(folder / "reduced.json") or {}
-    reduced = record.get("reproduced") and (folder / "reduced.py").exists()
+    record = reduction_of(folder) or {}
+    reduced = record.get("reproduced")
+    if not reduced and not (folder / "program.py").exists():
+        raise ValueError(f"{folder} holds no program.py to report on")
     target = saved_target(folder, verdict) if reduced else target_of(folder, verdict)
     if target is None:
         raise ValueError(f"{folder} holds no difference to report")
