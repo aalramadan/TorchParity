@@ -1,5 +1,6 @@
 import warnings
 
+import pytest
 import torch
 import torch._inductor.config
 
@@ -61,10 +62,14 @@ def test_a_missing_toolchain_in_a_compile_error_counts_as_a_failure_of_the_machi
     assert not _environment_failure(verdict("InductorError: LoweringException: AssertionError"))
 
 
-def test_a_tpu_that_another_process_holds_counts_as_a_failure_of_the_machine():
-    error = (
-        "RuntimeError: Unable to initialize backend 'tpu': UNKNOWN: The TPU is already in use by process with pid 7."
-    )
+@pytest.mark.parametrize(
+    "error",
+    [
+        "RuntimeError: Unable to initialize backend 'tpu': UNKNOWN: The TPU is already in use by process with pid 7.",
+        "RuntimeError: failed to retrieve the PjRt client: the XLA compiler failed with: no TPU",
+    ],
+)
+def test_a_tpu_that_a_check_cannot_open_counts_as_a_failure_of_the_machine(error):
     finding = {"config": "torchax", "kind": "error", "error": error}
     assert _environment_failure({"eager_error": None, "findings": [finding]})
 

@@ -1,7 +1,7 @@
 import copy
 import math
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from typing import Any
 
 import torch
@@ -9,15 +9,16 @@ import torch
 SPECIAL_VALUES = (0.0, -0.0, 1.0, -1.0, 0.5, -2.5, math.inf, -math.inf, math.nan, 1e4, -3e3)
 # special: zeros of both signs, infinities, NaN, and extremes; limits: near the largest float or the integer limits.
 PROFILES = ("special", "subnormal", "limits", "negative_zero")
-# A check on a TPU compares the uncompiled run on the CPU with torchax on the TPU, which takes CPU tensors.
-TENSOR_DEVICES = {"tpu": "cpu"}
 # A step of a 16-bit dtype is so coarse that its movement would hide wrong values.
 NUDGED = (torch.float32, torch.float64, torch.complex64, torch.complex128)
 
 
-def tensor_device(device: str) -> str:
-    """Return the PyTorch device of the tensors of a check on a device."""
-    return TENSOR_DEVICES.get(device, device)
+def tensor_device(device: str, configs: Collection[str] = ()) -> str:
+    """Return the PyTorch device of the tensors of a check on a device under these configurations.
+
+    TorchTPU adds the device tpu to PyTorch. torchax takes CPU tensors, also where it runs on a TPU.
+    """
+    return "cpu" if device == "tpu" and "torchtpu" not in configs else device
 
 
 class TensorFactory:
@@ -30,7 +31,7 @@ class TensorFactory:
     """
 
     def __init__(self, device: str = "cpu", reference: bool = False, nudge: int | None = None):
-        self.device = tensor_device(device)
+        self.device = device
         self.reference = reference
         self.steps = None if nudge is None else torch.Generator().manual_seed(nudge)
 

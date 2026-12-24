@@ -128,6 +128,14 @@ def test_failed_pairs_name_the_extra_of_a_missing_torchax(tmp_path, monkeypatch)
     assert "pip install 'torchparity[torchax]'" in problem_line("cpu:torchax", failures["cpu:torchax"])
 
 
+def test_failed_pairs_name_the_extra_of_a_missing_torchtpu(monkeypatch):
+    # Without the import of TorchTPU, PyTorch knows no device tpu, as on a machine without the package.
+    monkeypatch.setenv("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
+    assert preflight.required_pairs(("tpu",), ("torchtpu",)) == ["tpu:torchtpu"]
+    failures = failed_pairs(["tpu:torchtpu"])
+    assert "pip install 'torchparity[torchtpu]'" in problem_line("tpu:torchtpu", failures["tpu:torchtpu"])
+
+
 @needs_torchax
 def test_failed_pairs_pass_torchax_on_the_cpu_and_send_a_tpu_check_to_the_tpu(tmp_path, monkeypatch):
     child_path(monkeypatch, installed_entry_points(tmp_path))
@@ -138,22 +146,35 @@ def test_failed_pairs_pass_torchax_on_the_cpu_and_send_a_tpu_check_to_the_tpu(tm
     assert "Unable to initialize backend 'tpu'" in failures["tpu:torchax"]
 
 
-def test_a_tpu_is_available_only_where_jax_sees_one(tmp_path, monkeypatch):
+@pytest.fixture
+def hidden_jax(tmp_path, monkeypatch):
+    """Hide JAX from the child processes and return the folder that they search first."""
     (tmp_path / "jax").mkdir()
     (tmp_path / "jax" / "__init__.py").write_text(HIDDEN_PACKAGE)
+    (tmp_path / "torch_tpu").mkdir()
     child_path(monkeypatch, tmp_path)
     preflight.tpu_problem.cache_clear()
-    try:
-        assert not preflight.DEVICES["tpu"]()
-        assert preflight.tpu_problem() == "ImportError: hidden for a test"
-    finally:
-        preflight.tpu_problem.cache_clear()
+    yield tmp_path
+    preflight.tpu_problem.cache_clear()
+
+
+def test_a_tpu_that_neither_jax_nor_torchtpu_sees_is_unavailable(hidden_jax):
+    (hidden_jax / "torch_tpu" / "__init__.py").write_text("")
+    assert not preflight.DEVICES["tpu"]()
+    assert preflight.tpu_problem() == "JAX: ImportError: hidden for a test; TorchTPU: no TPU found"
+
+
+def test_a_tpu_that_torchtpu_alone_sees_is_available(hidden_jax):
+    (hidden_jax / "torch_tpu" / "__init__.py").write_text(
+        "import torch\ntorch.tpu = torch.cuda\ntorch.ones = lambda size, device: torch.zeros(size)\n"
+    )
+    assert preflight.DEVICES["tpu"]()
 
 
 def test_requested_devices_name_what_a_missing_tpu_needs(monkeypatch):
-    monkeypatch.setattr(preflight, "tpu_problem", lambda: "RuntimeError: Backend 'tpu' failed to initialize")
+    monkeypatch.setattr(preflight, "tpu_problem", lambda: "JAX: RuntimeError: Backend 'tpu' failed to initialize")
     with pytest.raises(ValueError, match="none of the requested devices is available: tpu") as raised:
         requested_devices("tpu")
-    assert "JAX sees no TPU (RuntimeError: Backend 'tpu' failed to initialize)" in str(raised.value)
-    assert "pip install 'torchparity[torchax]'" in str(raised.value)
+    assert "sees a TPU (JAX: RuntimeError: Backend 'tpu' failed to initialize)" in str(raised.value)
+    assert "pip install 'torchparity[torchax]' or 'torchparity[torchtpu]'" in str(raised.value)
     assert requested_devices("cpu,tpu") == ("cpu",)

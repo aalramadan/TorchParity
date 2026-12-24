@@ -21,6 +21,15 @@ def test_each_load_runs_the_source_as_a_fresh_registered_module():
     assert not Path(first.__file__ or "").exists()
 
 
+@pytest.mark.parametrize(("device", "expected"), [(None, "cuda"), ("cpu", "cpu")])
+def test_a_program_runs_on_the_device_of_the_run_in_place_of_its_own(device, expected):
+    module = load_module(Program('DEVICE = "cuda"\n'), device)
+    try:
+        assert module.DEVICE == expected
+    finally:
+        unload_module(module)
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [

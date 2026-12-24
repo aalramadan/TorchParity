@@ -176,8 +176,16 @@ def test_the_tpu_topology_of_torchax_tpu_comes_from_its_environment_variable():
     assert done.stdout.strip() == "{'topology': 'v4:2x2x1'}"
 
 
-def test_every_check_on_a_tpu_runs_torchax_there():
+def test_a_check_on_a_tpu_runs_torchax_there_unless_it_names_torchtpu():
     (config,) = resolve_configs(["inductor", "openvino", "torchax-tpu"], "tpu")
     assert config.name == "torchax" and dict(config.options) == {"platform": "tpu"}
+    assert resolve_configs(["inductor", "torchtpu"], "tpu") == [CONFIGS["torchtpu"]]
+    with pytest.raises(ValueError, match="one at a time"):
+        resolve_configs(["torchax", "torchtpu"], "tpu")
     with pytest.raises(ValueError, match="inductr"):
         resolve_configs(["inductr"], "tpu")
+
+
+def test_torchtpu_runs_on_a_tpu_only():
+    assert CONFIGS["torchtpu"].backend == "tpu" and CONFIGS["torchtpu"].own_random
+    assert [c.name for d in ("cpu", "cuda") for c in resolve_configs(["eager", "torchtpu"], d)] == ["eager", "eager"]

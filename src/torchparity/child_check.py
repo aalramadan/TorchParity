@@ -18,7 +18,7 @@ from torchparity.compile_configs import CONFIGS, Config, resolve_configs
 from torchparity.device_access import jax_platforms
 from torchparity.program_loader import Program, build_target, load_module, unload_module
 from torchparity.run_folder import running_build, same_build
-from torchparity.tensor_inputs import TensorFactory
+from torchparity.tensor_inputs import TensorFactory, tensor_device
 
 PACKAGE = str(Path(__file__).resolve().parents[1])
 FRAME = re.compile(r'^\s+File "(?P<file>[^"]+)", line (?P<line>\d+) in (?P<function>\S+)')
@@ -189,7 +189,8 @@ def innermost_exception(exc: BaseException) -> dict:
 def compiled_exception(program: Program, device: str, config: Config) -> dict | None:
     """Run a program compiled under a configuration and return its innermost exception, or None when it ran."""
     torch._dynamo.reset()
-    module = load_module(program)
+    device = tensor_device(device, [config.name])
+    module = load_module(program, device)
     try:
         with torch.set_grad_enabled(not config.inference), config.run_context():
             seed_everything(0)

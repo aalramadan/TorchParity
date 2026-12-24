@@ -14,7 +14,7 @@ from torchparity.compare import Mismatch, compare_runs
 from torchparity.compile_configs import Config
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
-from torchparity.tensor_inputs import NUDGED, TensorFactory, snapshot
+from torchparity.tensor_inputs import NUDGED, TensorFactory, snapshot, tensor_device
 from torchparity.value_paths import Leaf, flatten, normalize_repr
 
 DIVERGED = "Float64RunDiverged"
@@ -184,8 +184,11 @@ def run_program(
         counters.clear()
     # Module-level code that draws random numbers draws the same values in every run.
     seed_everything(seed)
+    if device == "tpu":
+        # TorchTPU multiplies float32 matrices in bfloat16 unless a program asks for more.
+        torch.set_float32_matmul_precision("highest")
     try:
-        module = load_module(program)
+        module = load_module(program, device)
     except Exception as exc:
         return Run(None, _error_summary(exc), type(exc).__name__, time.perf_counter() - start)
     draws = RandomDraws(device)
@@ -284,12 +287,16 @@ def check_program(
     """
     stage = on_stage or _no_stage
     start = time.perf_counter()
+    tensors = tensor_device(device, [config.name for config in configs])
     stage("uncompiled")
-    eager = run_program(program, device, seed=seed)
+    eager = run_program(program, tensors, seed=seed)
     if eager.leaves is None:
         if eager.error_type == DIVERGED or any(marker in (eager.error or "") for marker in CUDA_FAILURES):
             return Verdict("invalid", device, eager_error=eager.error, seconds=time.perf_counter() - start)
-        return _check_raising(program, device, configs, seed, eager, invalid_inputs, start, stage)
+        findings, skipped = _check_raising(program, tensors, configs, seed, eager, invalid_inputs, stage)
+        status = "mismatch" if findings else "invalid"
+        seconds = time.perf_counter() - start
+        return Verdict(status, device, findings, eager_error=eager.error, seconds=seconds, skipped=skipped)
     baselines: dict[bool, tuple[Run, list[Leaf] | None]] = {}
     findings = []
     skipped = []
@@ -303,15 +310,15 @@ def check_program(
                 continue
         if config.inference not in baselines:
             stage("uncompiled")
-            plain = run_program(program, device, seed=seed, inference=True) if config.inference else eager
+            plain = run_program(program, tensors, seed=seed, inference=True) if config.inference else eager
             stage("float64")
-            baselines[config.inference] = (plain, _reference(program, device, seed, plain, config.inference))
+            baselines[config.inference] = (plain, _reference(program, tensors, seed, plain, config.inference))
         plain, reference = baselines[config.inference]
         if plain.leaves is None:
             skipped.append({"config": config.name, "reason": f"the uncompiled run without grad raised {plain.error}"})
             continue
         stage(config.name)
-        compiled = run_program(program, device, config=config, seed=seed)
+        compiled = run_program(program, tensors, config=config, seed=seed)
         if compiled.leaves is None and config.fullgraph and compiled.error_type == "Unsupported":
             skipped.append({"config": config.name, "reason": f"fullgraph refuses the graph break: {compiled.error}"})
             continue
@@ -327,7 +334,7 @@ def check_program(
         mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values)
         if values and any(_may_be_amplified_rounding(m) for m in mismatches):
             stage("uncompiled")
-            nudged = [run_program(program, device, seed=seed, inference=config.inference, nudge=n) for n in NUDGES]
+            nudged = [run_program(program, tensors, seed=seed, inference=config.inference, nudge=n) for n in NUDGES]
             moved = [run.leaves for run in nudged if run.leaves is not None]
             mismatches = compare_runs(plain.leaves, compiled.leaves, reference, values, moved)
         if mismatches:
@@ -343,7 +350,7 @@ def check_program(
     # Only a difference needs the repeat that tells a nondeterministic program from a compiled one.
     if any(f["kind"] == "mismatch" for f in findings) and repeat_eager:
         stage("uncompiled")
-        again = run_program(program, device, seed=seed, fill=True)
+        again = run_program(program, tensors, seed=seed, fill=True)
         if again.leaves is None or compare_runs(eager.leaves, again.leaves, None):
             findings = [f for f in findings if f["kind"] == "error"]
             if not findings:
@@ -379,8 +386,10 @@ def _no_stage(name: str) -> None:
 def _reference(program: Program, device: str, seed: int, eager: Run, inference: bool) -> list[Leaf] | None:
     if eager.leaves is None or eager.random_draws:
         return None
-    reference = run_program(program, device, reference=True, seed=seed, inference=inference, casts=eager.casts)
-    if reference.leaves is None and reference.error_type != DIVERGED and device != "cpu":
+    # A TPU holds each float64 number in two float32 numbers, which round more than the float64 of a CPU.
+    first = "cpu" if device == "tpu" else device
+    reference = run_program(program, first, reference=True, seed=seed, inference=inference, casts=eager.casts)
+    if reference.leaves is None and reference.error_type != DIVERGED and first != "cpu":
         reference = run_program(program, "cpu", reference=True, seed=seed, inference=inference, casts=eager.casts)
     return reference.leaves
 
@@ -392,9 +401,9 @@ def _check_raising(
     seed: int,
     eager: Run,
     invalid_inputs: bool,
-    start: float,
     stage: Callable[[str], object],
-) -> Verdict:
+) -> tuple[list[dict], list[dict]]:
+    """Return the findings of a program whose uncompiled run raises, and the skipped configurations."""
     findings = []
     skipped = []
     without_grad = None
@@ -426,6 +435,4 @@ def _check_raising(
                 "mismatches": [mismatch.to_dict()],
             }
         )
-    status = "mismatch" if findings else "invalid"
-    seconds = time.perf_counter() - start
-    return Verdict(status, device, findings, eager_error=eager.error, seconds=seconds, skipped=skipped)
+    return findings, skipped
