@@ -517,10 +517,15 @@ def test_a_process_that_a_program_forks_answers_no_job(tmp_path):
 
 
 def test_a_worker_that_takes_seconds_to_end_is_reported_with_its_exit_code(tmp_path):
-    ends = "import os, time\n    os.closerange(3, 100)\n    time.sleep(3)\n    os._exit(3)\n"
+    # A worker that an exception ends closes its connection first and then takes the time to tear PyTorch down.
+    ends = (
+        "def inputs(T):\n    import gc, os, time\n"
+        "    [c.close() for c in gc.get_objects() if type(c).__name__ == 'Connection']\n"
+        "    time.sleep(4)\n    os._exit(3)\n"
+    )
     results = []
     pool = WorkerPool(1, tmp_path, timeout=120)
-    source = OK.replace("def inputs(T):\n", f"def inputs(T):\n    {ends}")
+    source = OK.replace("def inputs(T):\n", ends)
     try:
         pool.run(iter([{"id": 0, "source": source, "device": "cpu", "configs": ["eager"]}]), results.append)
     finally:
