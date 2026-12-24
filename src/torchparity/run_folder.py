@@ -4,6 +4,7 @@ import os
 import shlex
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import IO
 
@@ -11,6 +12,8 @@ import torch
 
 RUN_RECORD = "run.json"
 RESULTS = "results.jsonl"
+# The browser interface holds the lock for a moment to see whether a command has it.
+LOCK_SECONDS = 1.0
 
 
 class RunBusy(RuntimeError):
@@ -102,13 +105,19 @@ def lock_run(run: Path, command: str) -> IO[str]:
         handle = (run / ".lock").open("a")
     except OSError as exc:
         raise RunFolderUnusable(f"cannot write to the run folder {run}: {exc.strerror}; pick another folder") from None
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        raise RunBusy(
-            f"another torchparity command is writing to {run}; wait for it to end, or pick another folder"
-        ) from None
+    deadline = time.monotonic() + LOCK_SECONDS
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() < deadline:
+                time.sleep(0.05)
+                continue
+            handle.close()
+            raise RunBusy(
+                f"another torchparity command is writing to {run}; wait for it to end, or pick another folder"
+            ) from None
     handle.truncate(0)
     handle.write(f"{command} {os.getpid()}\n")
     handle.flush()

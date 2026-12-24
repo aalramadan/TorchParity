@@ -1,9 +1,13 @@
+import fcntl
 import json
 import os
 import subprocess
 import sys
+import threading
 
+from torchparity.child_check import child_environment
 from torchparity.gui.results_follower import ResultsFollower, writer_alive
+from torchparity.run_folder import lock_run
 
 
 def line(seed: int, status: str = "ok") -> str:
@@ -70,10 +74,14 @@ def test_follower_of_a_missing_file_has_no_records(tmp_path):
     assert follower.read_new() == 0 and follower.records() == []
 
 
-def test_writer_alive_names_a_live_torchparity_command_and_forgets_it_once_it_ends(tmp_path):
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "torchparity"])
+def test_writer_alive_names_the_command_that_holds_the_lock_and_forgets_it_once_it_ends(tmp_path):
+    script = "import sys, time\nfrom pathlib import Path\nfrom torchparity.run_folder import lock_run\n"
+    script += "held = lock_run(Path(sys.argv[1]), 'fuzz')\nprint('locked', flush=True)\ntime.sleep(60)\n"
+    child = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path)], env=child_environment(), stdout=subprocess.PIPE, text=True
+    )
     try:
-        (tmp_path / ".lock").write_text(f"fuzz {child.pid}\n")
+        assert child.stdout is not None and child.stdout.readline() == "locked\n"
         assert writer_alive(tmp_path) == f"fuzz {child.pid}"
     finally:
         child.kill()
@@ -81,12 +89,16 @@ def test_writer_alive_names_a_live_torchparity_command_and_forgets_it_once_it_en
     assert writer_alive(tmp_path) is None
 
 
-def test_writer_alive_ignores_another_program_that_took_the_old_process_id(tmp_path):
-    other = subprocess.Popen(["sleep", "60"])
-    try:
-        (tmp_path / ".lock").write_text(f"fuzz {other.pid}\n")
-        assert writer_alive(tmp_path) is None
-    finally:
-        other.kill()
-        other.wait()
+def test_writer_alive_ignores_the_process_id_of_an_ended_command_that_a_live_one_has_too(tmp_path):
+    # Every command in a container has the process id 1.
+    (tmp_path / ".lock").write_text(f"fuzz {os.getpid()}\n")
+    assert writer_alive(tmp_path) is None
     assert writer_alive(tmp_path / "missing") is None
+
+
+def test_a_command_takes_the_lock_that_a_reader_holds_for_a_moment(tmp_path):
+    lock_run(tmp_path, "fuzz").close()
+    with (tmp_path / ".lock").open() as reader:
+        fcntl.flock(reader, fcntl.LOCK_SH)
+        threading.Timer(0.2, fcntl.flock, (reader, fcntl.LOCK_UN)).start()
+        lock_run(tmp_path, "reduce").close()
