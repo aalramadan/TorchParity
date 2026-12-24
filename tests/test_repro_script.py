@@ -6,6 +6,7 @@ import pytest
 import torch
 from test_check_program import (
     BUFFER,
+    EMPTY_VIEW,
     GLOBAL_LIST,
     NON_LEAF_GRAD,
     OUTPUT_VIEWS,
@@ -320,6 +321,11 @@ def test_rendered_script_shows_a_difference_in_module_state_globals_and_shared_s
     assert done.returncode == 1, done.stderr[-500:]
     uncompiled, compiled = printed_runs(done.stdout)
     assert uncompiled != compiled, done.stdout
+
+
+def test_rendered_script_ends_with_0_for_a_copy_of_a_view_without_elements(tmp_path):
+    done = run_script(render_repro(EMPTY_VIEW, "eager", "cpu", "[1]['probe']['storage'][1]", "type"), tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr[-500:]
 
 
 PROFILES_OF_SPECIAL = """import torch

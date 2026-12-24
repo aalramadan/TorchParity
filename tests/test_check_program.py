@@ -618,6 +618,19 @@ def inputs(T):
     return (T.randn(8),)
 """
 
+EMPTY_VIEW = """
+import torch
+
+def fn(x):
+    y = x * 2
+    if torch.compiler.is_compiling():
+        return y, y[:0].clone()
+    return y, y[:0]
+
+def inputs(T):
+    return (T.randn(8),)
+"""
+
 GENERATOR_OUT = """
 import torch
 
@@ -668,6 +681,11 @@ def test_module_globals_that_the_program_changes_are_compared():
 def test_storage_shared_among_outputs_and_inputs_is_compared_for_every_dtype(source):
     verdict = check_program(Program(source), "cpu", resolve_configs(["eager"], "cpu"))
     assert any(p.startswith("[1]['probe']['storage']") for p in _paths(verdict)), verdict.findings
+
+
+def test_copy_in_place_of_a_view_without_elements_is_no_difference():
+    verdict = check_program(Program(EMPTY_VIEW), "cpu", resolve_configs(["eager"], "cpu"))
+    assert verdict.status == "ok", verdict.findings
 
 
 def test_returned_generator_does_not_make_the_verdict_depend_on_an_address():

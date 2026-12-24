@@ -369,7 +369,7 @@ def _default_run(tree: ast.Module, config: Config, tokens: list) -> tuple[list[s
             lines += [
                 "    leaves = torch.utils._pytree.tree_leaves((out, args))",
                 "    tensors = [t for t in leaves if isinstance(t, torch.Tensor)]",
-                "    storages = [t.untyped_storage().data_ptr() or -i for i, t in enumerate(tensors)]",
+                "    storages = [(t.numel() and t.untyped_storage().data_ptr()) or -i for i, t in enumerate(tensors)]",
                 "    # For each output and input, the position of the first earlier tensor in the same storage.",
                 "    sharing = [storages.index(s) if storages.index(s) < i else None for i, s in enumerate(storages)]",
                 "    raised = []",

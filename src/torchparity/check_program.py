@@ -136,12 +136,12 @@ def _backward(out, args, T: TensorFactory):
 
 
 def _storage_sharing(tensors: list[torch.Tensor]) -> list[int | None]:
-    """Return, for each tensor, the position of the first earlier tensor that shares its storage."""
+    """Return, for each tensor with elements, the position of the first earlier tensor that shares its storage."""
     first: dict[int, int] = {}
     found: list[int | None] = []
     for i, t in enumerate(tensors):
         storage = t.untyped_storage()
-        pointer = storage.data_ptr() if storage.nbytes() else None
+        pointer = storage.data_ptr() if t.numel() and storage.nbytes() else None
         found.append(first.get(pointer) if pointer is not None else None)
         if pointer is not None:
             first.setdefault(pointer, i)
