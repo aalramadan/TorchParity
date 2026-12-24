@@ -1,6 +1,7 @@
 import random
 import time
 import traceback
+from collections import deque
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -117,7 +118,7 @@ def _module_state(target: torch.nn.Module) -> dict:
 def _tensors_in(value) -> list[torch.Tensor]:
     if isinstance(value, torch.Tensor):
         return [value]
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, deque)):
         return [t for item in value for t in _tensors_in(item)]
     if isinstance(value, dict):
         return [t for item in value.values() for t in _tensors_in(item)]
@@ -241,7 +242,7 @@ def _plain_globals(module) -> dict:
 def _is_plain(value) -> bool:
     if isinstance(value, PLAIN_SCALARS):
         return True
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, (list, tuple, set, frozenset, deque)):
         return all(_is_plain(v) for v in value)
     if isinstance(value, dict):
         return all(_is_plain(k) and _is_plain(v) for k, v in value.items())

@@ -1,5 +1,6 @@
 import copy
 import math
+from collections import deque
 from collections.abc import Iterator
 from typing import Any
 
@@ -171,6 +172,8 @@ def snapshot(value, _active: frozenset = frozenset()):
             return type(value)(items)
         except Exception:
             return items
+    if type(value) is deque:
+        return deque((snapshot(v, active) for v in value), value.maxlen)
     if type(value) is dict:
         return {k: snapshot(v, active) for k, v in value.items()}
     if isinstance(value, dict):

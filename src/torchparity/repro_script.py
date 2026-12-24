@@ -55,6 +55,8 @@ def snap(value, seen=()):
     if isinstance(value, (list, tuple)):
         items = [snap(v, (*seen, id(value))) for v in value]
         return type(value)(*items) if hasattr(value, "_fields") else type(value)(items)
+    if type(value).__name__ == "deque":
+        return type(value)([snap(v, (*seen, id(value))) for v in value], value.maxlen)
     try:
         return copy.deepcopy(value)
     except Exception:
@@ -81,8 +83,9 @@ def differs(a, b):
         return True
     if isinstance(a, dict):
         return [*map(repr, a)] != [*map(repr, b)] or any(map(differs, a.values(), b.values()))
-    if isinstance(a, (list, tuple)):
-        return len(a) != len(b) or any(map(differs, a, b))
+    if isinstance(a, (list, tuple)) or type(a).__name__ == "deque":
+        bounds = [getattr(value, "maxlen", None) for value in (a, b)]
+        return len(a) != len(b) or bounds[0] != bounds[1] or any(map(differs, a, b))
     if isinstance(a, (set, frozenset)):
         return sorted(map(repr, a)) != sorted(map(repr, b))
     if hasattr(a, "__dict__") and not callable(a):

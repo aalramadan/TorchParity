@@ -271,6 +271,15 @@ def test_rendered_inference_configuration_compiles_without_grad(monkeypatch, tmp
     assert torch.is_grad_enabled()
 
 
+def test_rendered_script_compares_the_elements_of_a_returned_deque(tmp_path):
+    source = (
+        "import collections\nimport torch\n\ndef fn(x):\n    return collections.deque([x.sin()], maxlen=2)\n\n"
+        "def inputs(T):\n    return (T.randn(4, requires_grad=True),)\n"
+    )
+    done = run_script(render_repro(source, "aot_eager", "cpu", "[0]['out']", "python"), tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr[-500:]
+
+
 @pytest.mark.parametrize("source", [PARAMETER_GRAD, BUFFER, GLOBAL_LIST, GLOBAL_LIST_SCENARIO, OUTPUT_VIEWS])
 def test_rendered_script_shows_a_difference_in_module_state_globals_and_shared_storage(source, tmp_path):
     verdict = check_program(Program(source), "cpu", resolve_configs(["eager"], "cpu"))

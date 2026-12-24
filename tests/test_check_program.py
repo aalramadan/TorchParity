@@ -937,3 +937,14 @@ def test_an_amplified_rounding_error_passes_where_a_wrong_value_does_not():
     for backend, status in ((summed_in_another_order, "ok"), (wrong_by_a_thousandth, "mismatch")):
         verdict = check_program(Program(AMPLIFIED), "cpu", [Config("damaged", backend=backend)])
         assert verdict.status == status, verdict.findings
+
+
+def test_a_deque_of_tensors_is_compared_by_its_elements():
+    source = (
+        "import collections\nimport torch\n\n\ndef fn(x):\n    return collections.deque([x.sin(), x * 2])\n\n\n"
+        "def inputs(T):\n    return (T.randn(4, requires_grad=True),)\n"
+    )
+    verdict = check_program(Program(source), "cpu", resolve_configs(["aot_eager"], "cpu"))
+    assert verdict.status == "ok", verdict.findings
+    wrong = check_program(Program(source), "cpu", [Config("scaled", backend=scaled_backend)])
+    assert [(m["kind"], m["path"]) for m in wrong.findings[0]["mismatches"]][0] == ("value", "[0]['out'][0]")
