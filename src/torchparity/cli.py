@@ -3,6 +3,7 @@ import ast
 import hashlib
 import json
 import os
+import signal
 import sys
 import tempfile
 import time
@@ -43,6 +44,7 @@ from torchparity.preflight import (
     required_pairs,
     unavailable,
 )
+from torchparity.process_groups import stop_signals
 from torchparity.run_folder import (
     RUN_RECORD,
     RunBusy,
@@ -87,12 +89,14 @@ CAMPAIGN_EPILOG = """exit codes:
   1    another command writes to the run folder
   2    the command line is wrong
   9    this machine cannot compile for a configuration that the run needs, such as without Python.h
-  130  Ctrl+C stopped the command; the same command continues the run"""
+  130  Ctrl+C stopped the command; the same command continues the run
+  143  SIGTERM stopped the command, as Ctrl+C does"""
 REDUCE_EPILOG = """exit codes:
   0    the findings are reduced
   1    another command writes to the run folder
   2    the command line is wrong
-  130  Ctrl+C stopped the command; the same command continues"""
+  130  Ctrl+C stopped the command; the same command continues
+  143  SIGTERM stopped the command, as Ctrl+C does"""
 VALIDATE_EPILOG = """exit codes:
   0  torchparity flags no program of a fixed issue
   1  torchparity flags a program of a fixed issue
@@ -102,6 +106,7 @@ BUGS_EPILOG = """exit codes:
   1  the running PyTorch still shows a bug found before
   2  the command line is wrong"""
 
+RESUMED_COMMANDS = ("fuzz", "run", "reduce", "triage")
 RUN_COMMANDS = ("summary", "reduce", "groups", "triage")
 RUN_HELP = "a run folder with results.jsonl, as fuzz and run write it"
 BUILD_HELP = "NAME=PATHS: another PyTorch build, by the folders to put first on PYTHONPATH"
@@ -356,16 +361,18 @@ def main(argv: list[str] | None = None) -> int:
         if note:
             print(note, flush=True)
     try:
-        return run_command(parser, args)
+        with stop_signals():
+            return run_command(parser, args)
     except RunBusy as exc:
         print(exc, file=sys.stderr)
         return 1
     except PreflightFailed as exc:
         print(f"this machine cannot run the checks:\n{exc}", file=sys.stderr)
         return EXIT_CODES["environment"]
-    except KeyboardInterrupt:
-        print("interrupted; the results finished so far are saved; run the same command to continue", flush=True)
-        return 130
+    except KeyboardInterrupt as exc:
+        saved = "; the results finished so far are saved; run the same command to continue"
+        print("interrupted" + (saved if args.command in RESUMED_COMMANDS else ""), flush=True)
+        return 128 + (exc.args[0] if exc.args else signal.SIGINT)
 
 
 def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:

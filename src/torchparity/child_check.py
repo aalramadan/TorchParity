@@ -16,6 +16,7 @@ import torch._inductor.runtime.cache_dir_utils as inductor_cache
 from torchparity.check_program import check_program, default_scenario, run_program, seed_everything
 from torchparity.compile_configs import CONFIGS, Config, resolve_configs
 from torchparity.device_access import jax_platforms
+from torchparity.process_groups import child_group, end_with_parent, raise_if_stopped
 from torchparity.program_loader import Program, build_target, load_module, unload_module
 from torchparity.run_folder import running_build, same_build
 from torchparity.tensor_inputs import TensorFactory
@@ -105,8 +106,10 @@ def _run_child(items: list[dict], python_path: str, timeout: float) -> tuple[lis
     command = [sys.executable, "-X", "faulthandler", "-m", "torchparity.child_check", str(jobs), str(out)]
     environment = child_environment(python_path, "tpu" if any(i["device"] == "tpu" for i in items) else "cpu")
     try:
-        with err.open("w") as stderr:
-            process = subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL, stderr=stderr)
+        with (
+            err.open("w") as stderr,
+            child_group(command, env=environment, stdout=subprocess.DEVNULL, stderr=stderr) as process,
+        ):
             timed_out = _wait(process, out, timeout)
         lines = [json.loads(line) for line in out.read_text().splitlines()] if out.exists() else []
         if timed_out:
@@ -122,6 +125,7 @@ def _wait(process: subprocess.Popen, out: Path, timeout: float) -> bool:
     done = 0
     deadline = time.time() + timeout
     while True:
+        raise_if_stopped()
         try:
             process.wait(timeout=1.0)
             return False
@@ -131,8 +135,6 @@ def _wait(process: subprocess.Popen, out: Path, timeout: float) -> bool:
         if count > done:
             done, deadline = count, time.time() + timeout
         elif time.time() > deadline:
-            process.kill()
-            process.wait()
             return True
 
 
@@ -251,10 +253,11 @@ def check_item(item: dict) -> dict:
 
 def main(argv: list[str]) -> int:
     """Check the jobs of a JSON file and append one result line per job to the output file."""
+    end_with_parent()
     items = json.loads(Path(argv[0]).read_text())
     # The parent removes the folder of the jobs, also after a crash; Inductor keeps its usual cache.
     inductor_cache.cache_dir()
-    tempfile.tempdir = str(Path(argv[0]).resolve().parent)
+    tempfile.tempdir = os.environ["TMPDIR"] = str(Path(argv[0]).resolve().parent)
     with Path(argv[1]).open("a") as out:
         out.write(json.dumps(running_build()) + "\n")
         out.flush()

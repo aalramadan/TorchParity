@@ -14,6 +14,7 @@ import torch._inductor.config
 from torchparity.check_program import check_program
 from torchparity.compile_configs import CONFIGS, resolve_configs, sampled_configs
 from torchparity.generators import generate
+from torchparity.process_groups import end_with_parent
 from torchparity.program_loader import Program
 
 try:
@@ -80,12 +81,15 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
     started; the group also ends when the parent dies, even while a program hangs.
     """
     os.setpgrp()
-    threading.Thread(target=_end_with_parent, args=(os.getppid(),), daemon=True).start()
+    _drop_signals_held_back()
+    end_with_parent()
     folder_path = Path(folder)
     folder_path.mkdir(parents=True, exist_ok=True)
     Path(tmp).mkdir(exist_ok=True)
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = cache
     tempfile.tempdir = tmp
+    # A killed g++ leaves its temporary files there, which the pool removes with the folder.
+    os.environ["TMPDIR"] = tmp
     if tqdm is not None:
         # The default lock of tqdm is a named semaphore, which a killed worker leaks.
         tqdm.tqdm.set_lock(threading.RLock())
@@ -119,10 +123,11 @@ def serve(conn, folder: str, current: str, tmp: str, cache: str) -> None:
             return
 
 
-def _end_with_parent(parent: int) -> None:
-    while os.getppid() == parent:
-        time.sleep(1.0)
-    os.killpg(0, signal.SIGKILL)
+def _drop_signals_held_back() -> None:
+    """Forget a Ctrl+C that the pool held back while this process started, and take later signals again."""
+    handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+    signal.signal(signal.SIGINT, handler)
 
 
 def _environment_failure(verdict: dict) -> str | None:

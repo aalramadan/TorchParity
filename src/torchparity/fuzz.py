@@ -326,11 +326,11 @@ def _campaign(
     source = taking(campaign_jobs(family, devices, first_seed, cuda_share, timeout, configs, recheck))
     if max_jobs is not None:
         source = itertools.islice(source, max_jobs)
-    interrupted = False
+    interruption = None
     try:
         pool.run(source, on_result, until=started + minutes * 60)
-    except KeyboardInterrupt:
-        interrupted = True
+    except KeyboardInterrupt as exc:
+        interruption = exc
     finally:
         pool.close()
         results.close()
@@ -341,10 +341,10 @@ def _campaign(
             record["rechecked"] = sorted(set(record["rechecked"]) | lost)
             write_json(out / RUN_RECORD, record)
     totals = ", ".join(f"{k} {v}" for k, v in counts.most_common())
-    if interrupted:
+    if interruption is not None:
         print(f"interrupted after {sum(counts.values())} programs: {totals}", flush=True)
         print(closing_line(out), flush=True)
-        raise KeyboardInterrupt
+        raise interruption
     print(f"done {sum(counts.values())} programs: {totals}", flush=True)
     print(closing_line(out), flush=True)
     return counts

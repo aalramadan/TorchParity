@@ -7,11 +7,13 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from multiprocessing import resource_tracker
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 
 from torchparity.device_access import jax_platforms
+from torchparity.process_groups import kill_group, raise_if_stopped
 from torchparity.worker import serve
 
 _context = multiprocessing.get_context("spawn")
@@ -40,6 +42,17 @@ def device_environment(device: str):
                     os.environ[name] = value
 
 
+@contextmanager
+def _ctrl_c_held_back():
+    """Start a process in this block with SIGINT blocked, which would end it with a traceback before it has a group."""
+    resource_tracker.ensure_running()
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 def _role(job: dict) -> str:
     return job.get("device", "cpu")
 
@@ -65,7 +78,7 @@ class _Worker:
             args=(child, str(self.folder), str(self.current), str(self.tmp), str(self.cache)),
             daemon=True,
         )
-        with device_environment(self.role):
+        with device_environment(self.role), _ctrl_c_held_back():
             self.process.start()
         child.close()
         self.conn = parent
@@ -73,11 +86,8 @@ class _Worker:
         self.done = 0
 
     def stop(self) -> None:
-        try:
-            # The group of the worker also holds the processes that its program started.
-            os.killpg(self.process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        # The group of the worker also holds the processes that its program started.
+        kill_group(self.process.pid)
         if self.process.is_alive():
             self.process.kill()
             self.process.join(5)
@@ -120,9 +130,16 @@ class WorkerPool:
         self.timeout = timeout
         self.recycle = recycle
         self.caches = 0
-        cache = self._fresh_cache()
-        self.workers = [_Worker(i, folder, cache) for i in range(size)]
         self.pending: deque[dict] = deque()
+        self.workers: list[_Worker] = []
+        self._remove_temporary_files()
+        cache = self._fresh_cache()
+        try:
+            for i in range(size):
+                self.workers.append(_Worker(i, self.folder, cache))
+        except BaseException:
+            self.close()
+            raise
 
     def _fresh_cache(self) -> Path:
         """Return a new Inductor cache folder in the folder of this pool, which no other run shares."""
@@ -156,6 +173,7 @@ class WorkerPool:
         self.pending.clear()
         noted = False
         while True:
+            raise_if_stopped()
             now = time.time()
             for worker in self.workers:
                 if worker.job is None and (until is None or now < until):
@@ -277,7 +295,12 @@ class WorkerPool:
                 worker.retire()
             else:
                 worker.stop()
-        shutil.rmtree(self.folder / "inductor-cache", ignore_errors=True)
+        self._remove_temporary_files()
+
+    def _remove_temporary_files(self) -> None:
+        """Remove the caches and the temporary folders of this pool or of a killed run in the same folder."""
+        for path in (self.folder / "inductor-cache", *self.folder.glob("w*/tmp")):
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _lost_error(status: str, exitcode: int | None) -> str | None:
