@@ -25,8 +25,8 @@ def output_views(values: list) -> list[tuple[int, list[int], list[int], int] | N
         if owner is None or owner == i or not _static(value) or value.dtype != values[owner].dtype:
             views.append(None)
             continue
-        last = value.storage_offset() + sum((n - 1) * s for n, s in zip(value.shape, value.stride(), strict=True) if n)
-        fits = value.numel() > 0 and last < values[owner].numel()
+        span = 1 + sum((n - 1) * s for n, s in zip(value.shape, value.stride(), strict=True)) if value.numel() else 0
+        fits = value.storage_offset() + span <= values[owner].numel()
         views.append((owner, list(value.shape), list(value.stride()), value.storage_offset()) if fits else None)
     return views
 

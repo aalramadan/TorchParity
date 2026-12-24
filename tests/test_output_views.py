@@ -16,6 +16,16 @@ def test_a_view_from_the_start_of_a_later_output_belongs_to_that_output():
     assert torch.equal(restored, first)
 
 
+def test_an_empty_part_of_another_output_shares_its_storage():
+    base = torch.arange(12.0).reshape(6, 2)
+    for empty in (base.narrow(0, 6, 0), base.narrow(1, 1, 0)):
+        views = output_views([base, empty])
+        copies = [base.clone(), empty.clone()]
+        restored = shared_view(copies, 1, views[1])
+        assert restored.shape == empty.shape
+        assert restored.untyped_storage().data_ptr() == copies[0].untyped_storage().data_ptr()
+
+
 def test_an_output_with_other_values_or_another_dtype_than_its_view_stays_a_copy():
     base = torch.arange(4.0)
     for wrong in (base[:2] + 1, base[:2].double()):
