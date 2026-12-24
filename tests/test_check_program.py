@@ -1,5 +1,6 @@
 import pytest
 import torch
+from torch._dynamo.backends.common import aot_autograd
 
 import torchparity.check_program as checking
 from torchparity.check_program import _error_summary, check_program, run_program
@@ -82,6 +83,21 @@ def test_wrong_gradients_are_flagged():
     verdict = check_program(Program(GRAD), "cpu", [Config("scaled", backend=scaled_backend)])
     kinds = {m["path"].split("]")[1] for f in verdict.findings for m in f["mismatches"]}
     assert "['grads'" in kinds
+
+
+def refuse(*args):
+    raise RuntimeError("no backward")
+
+
+@pytest.mark.parametrize(
+    ("fails", "place"),
+    [({"bw_compiler": lambda gm, inputs: refuse}, {"path": "[1]['grads']"}), ({"fw_compiler": refuse}, {})],
+)
+def test_an_error_names_the_gradients_only_when_the_backward_pass_raised_it(fails, place):
+    backend = aot_autograd(**{"fw_compiler": lambda gm, inputs: gm, **fails})
+    (finding,) = check_program(Program(GRAD), "cpu", [Config("refuses", backend=backend)]).findings
+    assert finding["kind"] == "error" and "no backward" in finding["error"]
+    assert {k: v for k, v in finding.items() if k == "path"} == place
 
 
 def test_stale_results_across_calls_are_flagged():

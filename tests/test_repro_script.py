@@ -188,10 +188,35 @@ def test_a_rendered_tpu_finding_keeps_its_tensors_on_the_cpu_and_runs_torchax_on
     assert call in script and script.count("'tpu'") == 1
 
 
-def test_a_rendered_finding_of_torchtpu_runs_both_ways_on_the_tpu_with_products_in_float32():
+def test_a_rendered_finding_of_torchtpu_runs_both_ways_on_the_tpu_with_products_in_float32(tmp_path):
     script = render_repro(PROGRAM, "torchtpu", "tpu", "[0]['out'][0]", "value")
     assert "torch.compile(fn, backend='tpu', dynamic=False)" in script and ".to('tpu')" in script
-    assert 'torch.set_float32_matmul_precision("highest")' in script
+    on_cpu = script.replace("backend='tpu'", "backend='eager'").replace("'tpu'", "'cpu'")
+    done = run_script(on_cpu + "print(torch.get_float32_matmul_precision())\n", tmp_path)
+    assert done.returncode == 0 and done.stdout.splitlines()[-1] == "highest", done.stderr[-500:]
+
+
+ONE_INPUT = """import torch
+{setting}
+def fn(x):
+    return x * 2
+
+def inputs(T):
+    return T.randn(3, requires_grad=True)
+"""
+
+
+@pytest.mark.parametrize(("setting", "path"), [("", "[0]['out']"), ("CALLS = 2", ""), ("GRAD = True", "[1]['grads']")])
+def test_a_rendered_program_passes_a_single_returned_input_as_one_argument(setting, path, tmp_path):
+    done = run_script(render_repro(ONE_INPUT.format(setting=setting), "eager", "cpu", path, "value"), tmp_path)
+    assert done.returncode == 0, done.stderr[-500:]
+
+
+def test_a_rendered_error_of_the_backward_pass_runs_that_pass(tmp_path):
+    source = ONE_INPUT.format(setting="GRAD = True")
+    script = render_repro(source, "aot_eager", "cpu", "[1]['grads']", "error:RuntimeError: no backward")
+    done = run_script(script, tmp_path)
+    assert done.returncode == 0 and "torch.autograd.backward" in script, done.stderr[-500:]
 
 
 def test_rendered_scenario_program_with_module_state_runs_each_run_in_a_fresh_module(tmp_path):

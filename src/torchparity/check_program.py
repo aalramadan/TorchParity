@@ -38,6 +38,8 @@ class Run:
     casts: CastRecord | None = None
     exception: tuple[str, str] | None = None
     compiled: dict | None = None
+    # The path of the gradients that the run would have given, for an error of the backward pass.
+    failed_at: str = ""
 
 
 @dataclass
@@ -221,7 +223,9 @@ def run_program(
         seconds = time.perf_counter() - start
         return Run(leaves, seconds=seconds, random_draws=draws.seen, casts=record, compiled=compiled)
     except Exception as exc:
-        return Run(None, _error_summary(exc), type(exc).__name__, time.perf_counter() - start, exception=_raised(exc))
+        seconds, failed_at = time.perf_counter() - start, _gradients_missed(exc)
+        raised = _raised(exc)
+        return Run(None, _error_summary(exc), type(exc).__name__, seconds, exception=raised, failed_at=failed_at)
     finally:
         unload_module(module)
 
@@ -257,6 +261,17 @@ def _raised(exc: BaseException) -> tuple[str, str] | None:
     if isinstance(exc, TorchDynamoException):
         return None
     return type(exc).__name__, normalize_repr(str(exc).split(DYNAMO_TRACE)[0].rstrip())
+
+
+def _gradients_missed(exc: BaseException) -> str:
+    """Return the path of the gradients in the default scenario for an exception of its backward pass, or ''."""
+    observed: list = []
+    for frame, _ in traceback.walk_tb(exc.__traceback__):
+        if frame.f_code is default_scenario.__code__:
+            observed = frame.f_locals["observed"]
+        elif frame.f_code is _backward.__code__:
+            return f"[{len(observed)}]['grads']"
+    return ""
 
 
 def _error_summary(exc: BaseException) -> str:
@@ -323,7 +338,8 @@ def check_program(
             skipped.append({"config": config.name, "reason": f"fullgraph refuses the graph break: {compiled.error}"})
             continue
         if compiled.leaves is None:
-            findings.append({"config": config.name, "kind": "error", "error": compiled.error})
+            place = {"path": compiled.failed_at} if compiled.failed_at else {}
+            findings.append({"config": config.name, "kind": "error", "error": compiled.error, **place})
             if any(marker in (compiled.error or "") for marker in CUDA_FAILURES):
                 # A CUDA failure breaks every later run of this process, the repeat included.
                 repeat_eager = False

@@ -10,6 +10,7 @@ SETTINGS = ("GRAD", "CALLS", "PROBE", "VARIANTS")
 KEPT_FUNCTIONS = ("fn", "scenario", "inputs", "make_data", "build")
 # TorchTPU multiplies float32 matrices in bfloat16 unless a program asks for more, as a check does.
 FULL_PRECISION = 'torch.set_float32_matmul_precision("highest")'
+ONE_ARGUMENT = "    args = args if isinstance(args, tuple) else (args,)"
 
 SPECIAL_HELPER = """
 def special(shape, dtype, p=0.4):
@@ -277,6 +278,8 @@ def render_repro(
         lines = [line.replace("scenario(f)", 'program["scenario"](f)') for line in lines]
         lines = [line.replace("inputs()", 'program["inputs"]()') for line in lines]
         target = f'program["{target.removesuffix("()")}"]' + ("()" if target.endswith("()") else "")
+    if tensors == "tpu":
+        head.append(f"    {FULL_PRECISION}")
     head += [
         "    torch.manual_seed(0)",
         f"    f = {compile_call(config, target)} if compiled else {target}",
@@ -287,8 +290,6 @@ def render_repro(
         imports += "\nfrom torch._dynamo import compiled_autograd"
     if callable(config.backend):
         imports += f"\n\nfrom torchparity.{config.backend.__name__} import {config.backend.__name__}"
-    if tensors == "tpu":
-        imports += "\n\n" + FULL_PRECISION
     helpers = []
     if rewriter.uses_special:
         values = _python_literal(list(SPECIAL_VALUES))
@@ -317,6 +318,13 @@ def _imports(tree: ast.Module, snaps: bool, fresh: bool, exceptions: bool) -> st
     return "\n".join(f"import {name}" for name in sorted(needed, key=lambda n: (n == "torch", n)))
 
 
+def _returns_tuple(tree: ast.Module, maker: str) -> bool:
+    """Return whether each return of a function of the program is written as a tuple."""
+    function = next((s for s in tree.body if isinstance(s, ast.FunctionDef) and s.name == maker), None)
+    returns = [node for node in ast.walk(function) if isinstance(node, ast.Return)] if function else []
+    return bool(returns) and all(isinstance(node.value, ast.Tuple) for node in returns)
+
+
 def _default_run(tree: ast.Module, config: Config, tokens: list) -> tuple[list[str], str]:
     """Return the body of run for a program with fn and inputs, and the access of the differing value."""
     calls = int(_module_constant(tree, "CALLS", 1))
@@ -326,6 +334,7 @@ def _default_run(tree: ast.Module, config: Config, tokens: list) -> tuple[list[s
     section = tokens[1] if len(tokens) > 1 and isinstance(tokens[1], str) else "out"
     rest = tokens[2:]
     lines = []
+    wrap = [] if all(_returns_tuple(tree, maker) for maker in makers) else [ONE_ARGUMENT]
     # These observations follow the last call of the scenario.
     ending = section in ("grads", "module", "probe")
     with_grads = section == "grads" or (section == "module" and rest[:1] == ["grads"])
@@ -333,8 +342,8 @@ def _default_run(tree: ast.Module, config: Config, tokens: list) -> tuple[list[s
         last = makers[-1] if ending else makers[min(observation // max(calls, 1), len(makers) - 1)]
         earlier = makers[: makers.index(last)]
         for maker in earlier:
-            lines += [f"    args = {maker}()", *(["    f(*args)"] * calls)]
-        lines.append(f"    args = {last}()")
+            lines += [f"    args = {maker}()", *wrap, *(["    f(*args)"] * calls)]
+        lines += [f"    args = {last}()", *wrap]
         if with_grads:
             lines += [
                 "    for a in args:",
@@ -381,6 +390,7 @@ def _default_run(tree: ast.Module, config: Config, tokens: list) -> tuple[list[s
         "    observed = []",
         f"    for make in ({', '.join(makers)}{',' if len(makers) == 1 else ''}):",
         "        args = make()",
+        *("    " + line for line in wrap),
         f"        for _ in range({calls}):",
         "            out = f(*args)",
         "            observed.append({'out': snap(out), 'args': snap(list(args))})",
