@@ -231,6 +231,13 @@ def test_a_topology_that_the_tpu_compiler_rejects_fails_with_the_topology():
         compiled(torch.sin, torch.randn(3), topology="v9z:1x1")
 
 
+@needs_libtpu
+def test_an_operator_without_a_jax_lowering_is_no_failure_of_the_tpu_compiler():
+    with pytest.raises(Exception, match="aten::special_airy_ai") as failure:
+        compiled(torch.special.airy_ai, torch.randn(3), topology="v5e:1x1")
+    assert "TPU compile" not in str(failure.value)
+
+
 def test_the_tpu_platform_fails_where_jax_sees_no_tpu():
     try:
         torchax_backend.jax.devices("tpu")

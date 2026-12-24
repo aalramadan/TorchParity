@@ -63,12 +63,12 @@ def _compile_graph(graph, example_inputs, platform: str | None = None, topology:
     # The fake tensors of Dynamo would stand in for the tensor constants of the graph.
     with unset_fake_temporarily():
         _place_in_jax(graph)
+        compiled = jitted.lower(*_specs(example_inputs, device)).compile()
         if topology:
             try:
                 jitted.lower(*_specs(example_inputs, tpu_chip(topology))).compile()
             except Exception as exc:
                 raise TpuCompileFailed(f"the TPU compile for {topology} failed: {type(exc).__name__}: {exc}") from exc
-        compiled = jitted.lower(*_specs(example_inputs, device)).compile()
 
     traced = [(t.dtype, tuple(t.shape)) for t in example_inputs]
 
