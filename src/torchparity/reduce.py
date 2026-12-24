@@ -5,7 +5,7 @@ import math
 import re
 import signal
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 import torch
@@ -31,7 +31,10 @@ class CheckPool(Protocol):
 
 @dataclass
 class Target:
-    """The mismatch that a reduction keeps: its configuration, device, kind, path section, and leaf type."""
+    """The mismatch that a reduction keeps: its configuration, device, kind, path section, and leaf type.
+
+    The clean configurations are the stages before it that did not show the difference in the original program.
+    """
 
     config: str
     device: str
@@ -39,6 +42,7 @@ class Target:
     gross: bool
     section: str
     leaf: str
+    clean: tuple[str, ...] = ()
 
 
 def error_key(message: str) -> str:
@@ -164,12 +168,12 @@ class Reducer:
         return [self.known[(s, repeat_eager)] for s in sources]
 
     def job(self, source: str, repeat_eager: bool) -> dict:
-        """Return the check job of a candidate source."""
+        """Return the check job of a candidate source, with the clean stages where the uncompiled run repeats."""
         return {
             "id": next(job_ids),
             "source": source,
             "device": self.target.device,
-            "configs": [self.target.config],
+            "configs": [*(self.target.clean if repeat_eager else ()), self.target.config],
             "repeat_eager": repeat_eager,
             "invalid_inputs": self.target.kind == "accepts-invalid",
             "timeout": 300,
@@ -177,7 +181,12 @@ class Reducer:
 
     def record(self, source: str, repeat_eager: bool, result: dict) -> bool:
         """Save the verdict of a checked source, and its difference when it keeps the target."""
-        found = matching_difference(result.get("verdict", {}), self.target)
+        verdict = result.get("verdict", {})
+        found = matching_difference(verdict, self.target)
+        earlier = [replace(self.target, config=c) for c in self.target.clean] if repeat_eager else []
+        if any(matching_difference(verdict, stage) for stage in earlier):
+            # An earlier stage shows it now, therefore the reduction met another bug.
+            found = None
         self.known[(source, repeat_eager)] = found is not None
         if found is not None:
             self.differences[source] = found
@@ -245,7 +254,7 @@ class Reducer:
         return current
 
     def first_failing(self, current: str, candidates: list[str]) -> str:
-        """Return the first candidate that keeps the mismatch with a deterministic eager run, or the current source."""
+        """Return the first candidate that keeps the mismatch and its stage in a repeated check, or current."""
         candidates = [c for c in dict.fromkeys(candidates) if c != current]
         while candidates:
             index = self.first_keeping(candidates)
@@ -573,7 +582,8 @@ def _values_text(drawn: torch.Tensor, shortest: int = 6) -> str:
         else (f"[{_python_literal(first)} + {_python_literal(step)} * i for i in range({drawn.numel()})]")
     )
     try:
-        same = torch.equal(torch.tensor(eval(expression), dtype=drawn.dtype), drawn)
+        written = torch.tensor(eval(expression), dtype=drawn.dtype)
+        same = torch.equal(written, drawn) and torch.equal(written.signbit(), drawn.signbit())
     except (ValueError, TypeError, RuntimeError):
         same = False
     return expression if same else literal
