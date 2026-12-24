@@ -273,3 +273,14 @@ def test_a_page_fits_a_phone(browser, url, route):
     tab.wait_for_selector('#page[data-ready="true"]')
     assert tab.evaluate("document.documentElement.scrollWidth") <= 390
     context.close()
+
+
+def test_a_stopped_server_shows_what_to_do_in_the_banner(browser, runs):
+    context = browser.new_context()
+    tab = context.new_page()
+    with served(runs) as server:
+        tab.goto(f"http://localhost:{server.server_address[1]}/#/runs")
+        tab.wait_for_selector('#page[data-ready="true"]')
+    tab.goto(tab.url.replace("#/runs", "#/builds"))
+    expect(tab.locator("#banner")).to_contain_text("start torchparity gui again")
+    context.close()

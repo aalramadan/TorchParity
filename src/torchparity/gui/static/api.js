@@ -24,7 +24,12 @@ export async function getJSON(path, params = {}) {
     const query = new URLSearchParams(params).toString();
     url = query ? `${path}?${query}` : path;
   }
-  const response = await fetch(url, { cache: "no-store" });
+  let response;
+  try {
+    response = await fetch(url, { cache: "no-store" });
+  } catch {
+    throw new RequestError(isStatic() ? `cannot load ${url}` : "the server does not answer; start torchparity gui again");
+  }
   let data;
   try {
     data = await response.json();
