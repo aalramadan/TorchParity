@@ -761,3 +761,13 @@ def test_summary_names_no_reduce_for_a_run_whose_only_findings_are_timeouts(tmp_
     assert main(["summary", str(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert "torchparity reduce" not in out and "recheck one with more time" in out
+
+
+def test_run_counts_the_groups_of_bugs_found_before_beside_the_new_ones(tmp_path, calls, monkeypatch, capsys):
+    new = {"count": 1, "stage": "Dynamo", "kind": "x", "cause": "c", "folders": ["findings/python-cpu-1"], "bug": None}
+    known = new | {"folders": ["findings/python-cpu-2"], "bug": "format-spec"}
+    monkeypatch.setattr(cli, "complete_reductions", lambda *args: 0)
+    monkeypatch.setattr(cli, "group_findings", lambda run: [new, known])
+    assert main(["run", "--family", "python", "--out", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "1 new group" in out and f"1 group of bugs found before; torchparity groups {tmp_path} lists" in out

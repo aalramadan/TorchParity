@@ -637,11 +637,13 @@ def run_all(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         if builds:
             # A finding of a TPU is compared with torchax on the CPU.
             triage_groups(args.out, workers, builds, devices=("cpu", "tpu") if "tpu" in devices else devices)
-    new = [g for g in group_findings(args.out) if not g["bug"]]
+    groups = group_findings(args.out)
+    new = [g for g in groups if not g["bug"]]
+    known = counted(len(groups) - len(new), "group")
+    if len(new) < len(groups):
+        print(f"{known} of bugs found before; torchparity groups {quoted(args.out)} lists every group")
     if not new:
-        print(
-            f"no new group in {args.out}; torchparity groups {quoted(args.out)} lists the groups of bugs found before"
-        )
+        print(f"no new group in {args.out}")
         return 0
     print(f"{len(new)} new {'group' if len(new) == 1 else 'groups'}; each command below writes the report of one:")
     for g in new:
