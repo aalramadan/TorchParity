@@ -42,6 +42,7 @@ KEY_VARIABLES = (
     "CPLUS_INCLUDE_PATH",
     "CUDA_HOME",
     "CUDA_PATH",
+    "HALIDE_LIB",
     "CC",
     "CXX",
     "PATH",
@@ -51,6 +52,7 @@ TRIVIAL = "def trivial(x):\n    return (x @ x.t()).sin() + 1\n"
 MISSING_PIECES = (
     ("Python.h", "the header files of Python (Python.h): install python3-dev, or put the folder of Python.h on CPATH"),
     ("CUDA_HOME", "CUDA_HOME, the folder of the CUDA toolkit, such as /usr/local/cuda"),
+    ("env HALIDE_LIB", "HALIDE_LIB, the folder lib64 of the installed halide package"),
     ("InvalidCxxCompiler", "a C++ compiler, such as g++"),
     ("No such file or directory: 'g++'", "a C++ compiler, such as g++"),
     (
