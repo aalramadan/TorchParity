@@ -30,3 +30,27 @@ def test_gui_needs_at_least_one_run():
     with pytest.raises(SystemExit) as exit_info:
         main(["gui"])
     assert exit_info.value.code == 2
+
+
+@pytest.mark.parametrize("port", ["-1", "65536", "http"])
+def test_gui_refuses_a_port_that_does_not_exist(port, tmp_path, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["gui", str(tmp_path), "--port", port])
+    assert exit_info.value.code == 2
+    assert f"{port} is not a port" in capsys.readouterr().err
+
+
+def test_gui_names_an_address_that_this_machine_does_not_have(tmp_path, capsys):
+    (tmp_path / "results.jsonl").write_text("")
+    with pytest.raises(SystemExit) as exit_info:
+        main(["gui", str(tmp_path), "--host", "192.0.2.1", "--port", "0"])
+    assert exit_info.value.code == 2
+    assert "cannot listen on 192.0.2.1" in capsys.readouterr().err
+
+
+def test_gui_names_an_export_folder_that_it_cannot_make(tmp_path, capsys):
+    (tmp_path / "results.jsonl").write_text("")
+    with pytest.raises(SystemExit) as exit_info:
+        main(["gui", str(tmp_path), "--export", str(tmp_path / "results.jsonl" / "site")])
+    assert exit_info.value.code == 2
+    assert "cannot write" in capsys.readouterr().err

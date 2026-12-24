@@ -5,6 +5,13 @@ from torchparity.gui.server import DEFAULT_PORT, serve
 from torchparity.gui.static_export import export_pages
 
 
+def port_number(text: str) -> int:
+    """Return a port from 0 to 65535 from a command line value."""
+    if not (text.isdecimal() and int(text) <= 65535):
+        raise argparse.ArgumentTypeError(f"{text} is not a port from 0 to 65535")
+    return int(text)
+
+
 def add_gui_parser(sub) -> None:
     """Add the gui subcommand to the subparsers of the torchparity command line."""
     gui = sub.add_parser(
@@ -17,7 +24,7 @@ def add_gui_parser(sub) -> None:
         "--host", default="127.0.0.1", help="the address to listen on (default 127.0.0.1, this machine only)"
     )
     gui.add_argument(
-        "--port", type=int, default=DEFAULT_PORT, help=f"the port (default {DEFAULT_PORT}; 0 picks a free one)"
+        "--port", type=port_number, default=DEFAULT_PORT, help=f"the port (default {DEFAULT_PORT}; 0 picks a free one)"
     )
     gui.add_argument(
         "--allow-host",
@@ -45,6 +52,8 @@ def run_gui(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         count = export_pages(args.runs, args.export)
     except ValueError as exc:
         parser.error(str(exc))
+    except OSError as exc:
+        parser.error(f"cannot write {exc.filename}: {exc.strerror}")
     print(
         f"saved the pages and {count} JSON files in {args.export}; a static server shows them, such as "
         f"python -m http.server --directory {args.export}"

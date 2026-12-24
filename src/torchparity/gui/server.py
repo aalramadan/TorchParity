@@ -166,9 +166,11 @@ def serve(
     try:
         server = GuiServer((host, port), catalog, allowed_hosts)
     except OSError as exc:
-        if exc.errno != errno.EADDRINUSE:
-            raise
-        raise ValueError(f"port {port} is in use; start torchparity gui with another --port, or --port 0") from None
+        if exc.errno == errno.EADDRINUSE:
+            reason = f"port {port} is in use; start torchparity gui with another --port, or --port 0"
+        else:
+            reason = f"cannot listen on {host} at port {port}: {exc.strerror}"
+        raise ValueError(reason) from None
     print(f"TorchParity interface on {server.url} (stop with Ctrl+C)", flush=True)
     if open_browser:
         webbrowser.open(server.url)
