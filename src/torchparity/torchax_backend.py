@@ -70,7 +70,10 @@ def _compile_graph(graph, example_inputs, platform: str | None = None, topology:
                 raise TpuCompileFailed(f"the TPU compile for {topology} failed: {type(exc).__name__}: {exc}") from exc
         compiled = jitted.lower(*_specs(example_inputs, device)).compile()
 
+    traced = [(t.dtype, tuple(t.shape)) for t in example_inputs]
+
     def run(*args):
+        _check_types(args, traced)
         arrays = [jax.device_put(mappings.t2j(a, use_dlpack=False), device) for a in args]
         results, _ENV.prng_key = compiled(jax.device_put(_ENV.prng_key, device), *arrays)
         # The NumPy view of a JAX array is read-only and shares its buffer.
@@ -86,6 +89,15 @@ def _compile_graph(graph, example_inputs, platform: str | None = None, topology:
         return returned
 
     return make_boxed_func(run)
+
+
+def _check_types(args, traced) -> None:
+    """Fail for an input of another dtype or shape than its trace, which a graph that ran before returned."""
+    for i, (arg, (dtype, shape)) in enumerate(zip(args, traced, strict=True)):
+        if arg.dtype != dtype:
+            raise TypeError(f"input {i} of the graph is {arg.dtype}, compiled for {dtype}")
+        if tuple(arg.shape) != shape:
+            raise TypeError(f"input {i} of the graph has the shape {tuple(arg.shape)}, compiled for {shape}")
 
 
 @cache

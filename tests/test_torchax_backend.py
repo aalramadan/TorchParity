@@ -163,6 +163,13 @@ def test_an_update_that_dynamo_writes_as_a_prim_of_inductor_runs_in_jax():
     assert torch.allclose(compiled(fn, p.clone(), step), fn(p.clone(), step), atol=1e-6)
 
 
+def test_a_value_of_another_dtype_than_its_trace_fails_with_the_two_dtypes():
+    graph = torch.fx.symbolic_trace(lambda x: (x + 1,))
+    run = torchax_backend.torchax_backend(graph, [torch.ones(2, dtype=torch.float16)])
+    with pytest.raises(TypeError, match="input 0 of the graph is torch.float32, compiled for torch.float16"):
+        run(torch.ones(2))
+
+
 def test_an_operator_without_a_jax_lowering_fails_with_its_name():
     with pytest.raises(Exception, match="aten::special_airy_ai"):
         compiled(torch.special.airy_ai, torch.randn(3))
