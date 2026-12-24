@@ -26,6 +26,7 @@ from torchparity.run_folder import (
     latest_records,
     lock_run,
     open_results,
+    quoted,
     read_json,
     read_results,
     same_build,
@@ -359,7 +360,7 @@ def closing_line(out: Path) -> str:
     line = f"saved {sum(saved.values())} findings in {out} ({parts})"
     timeouts = timeout_folders(out)
     if sum(saved.values()) > len(timeouts):
-        line += f"; next: torchparity reduce {out}"
+        line += f"; next: torchparity reduce {quoted(out)}"
     return line + (f"\n{timeout_line(timeouts)}" if timeouts else "")
 
 
@@ -376,7 +377,7 @@ def recheck_command(folder: Path) -> str:
     configs = f" --configs {stage}" if stage in CONFIGS else ""
     seconds = 3 * FAMILY_TIMEOUT.get(verdict.get("family", ""), 600.0)
     device = verdict.get("device", "cpu")
-    return f"torchparity check {folder / 'program.py'} --device {device}{configs} --timeout {seconds:g}"
+    return f"torchparity check {quoted(folder / 'program.py')} --device {device}{configs} --timeout {seconds:g}"
 
 
 def timeout_line(folders: list[Path]) -> str:

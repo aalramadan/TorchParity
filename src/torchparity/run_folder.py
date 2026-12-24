@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -14,6 +15,15 @@ RESULTS = "results.jsonl"
 
 class RunBusy(RuntimeError):
     """Another command holds the lock of a run folder."""
+
+
+class RunFolderUnusable(RuntimeError):
+    """A run folder cannot be made or written."""
+
+
+def quoted(path: Path | str) -> str:
+    """Return a path as an argument of a shell command that the user can copy."""
+    return shlex.quote(str(path))
 
 
 def write_text(path: Path, text: str) -> None:
@@ -86,9 +96,12 @@ def open_results(run: Path) -> IO[str]:
 
 
 def lock_run(run: Path, command: str) -> IO[str]:
-    """Take the lock of a run folder for the life of the returned file, or raise RunBusy."""
-    run.mkdir(parents=True, exist_ok=True)
-    handle = (run / ".lock").open("a")
+    """Take the lock of a run folder for the life of the returned file, or raise RunBusy or RunFolderUnusable."""
+    try:
+        run.mkdir(parents=True, exist_ok=True)
+        handle = (run / ".lock").open("a")
+    except OSError as exc:
+        raise RunFolderUnusable(f"cannot write to the run folder {run}: {exc.strerror}; pick another folder") from None
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

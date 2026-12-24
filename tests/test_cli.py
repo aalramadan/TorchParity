@@ -1,6 +1,8 @@
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -11,6 +13,7 @@ import torchparity
 import torchparity.cli as cli
 import torchparity.fuzz as fuzz
 from torchparity import preflight
+from torchparity.child_check import child_environment
 from torchparity.cli import main
 from torchparity.findings import finding_folders
 from torchparity.found_bugs import FOUND_BUGS
@@ -380,7 +383,7 @@ def test_report_names_the_saved_files_and_the_command_that_runs_the_script(tmp_p
     (folder / "verdict.json").write_text("{}")
     monkeypatch.setattr(cli, "write_report", lambda finding, builds: finding / "report.md")
     assert main(["report", str(folder)]) == 0
-    assert capsys.readouterr().out.strip().endswith(f"next: python {folder / 'repro.py'}")
+    assert capsys.readouterr().out.strip().endswith(f"next: PYTHONHASHSEED=0 python {folder / 'repro.py'}")
 
 
 def test_triage_refuses_a_build_that_gives_the_running_pytorch(tmp_path, calls, capsys):
@@ -671,3 +674,62 @@ def test_validate_passes_verbose_to_the_printout(monkeypatch):
     monkeypatch.setattr(cli, "print_validation", lambda result, out=None, verbose=False: seen.update(verbose=verbose))
     assert main(["validate", "--verbose"]) == 0
     assert seen == {"verbose": True}
+
+
+@pytest.mark.parametrize("content, reason", [(b"\x97\xffPK", "is not a text file"), (None, "Permission denied")])
+def test_check_names_a_program_file_that_it_cannot_read(content, reason, tmp_path, capsys, monkeypatch):
+    program = tmp_path / "program.py"
+    program.write_bytes(content or b"")
+    if content is None:
+        monkeypatch.setattr(Path, "read_text", refused)
+    assert reason in usage_error(["check", str(program)], capsys)
+
+
+def refused(path, *args, **kwargs):
+    raise PermissionError(13, "Permission denied", str(path))
+
+
+def test_a_run_folder_that_cannot_be_written_ends_with_one_line(tmp_path, capsys):
+    program = tmp_path / "program.py"
+    program.write_text(PROGRAM)
+    for command in (["fuzz", "--family", "python", "--devices", "cpu"], ["check", str(program)]):
+        assert main([*command, "--out", str(program / "run")]) == 1
+        err = capsys.readouterr().err
+        assert "Not a directory" in err and str(program / "run") in err and len(err.splitlines()) == 1
+
+
+def test_the_commands_that_a_command_names_quote_a_folder_with_a_space(tmp_path, capsys):
+    run = tmp_path / "my run"
+    run.mkdir()
+    (run / "results.jsonl").write_text("")
+    assert main(["groups", str(run)]) == 0
+    assert f"torchparity reduce '{run}'" in capsys.readouterr().out
+
+
+def test_validate_refuses_a_json_file_in_a_missing_folder_before_it_checks(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "validate", lambda **kwargs: pytest.fail("checked"))
+    assert "existing folder" in usage_error(["validate", "--json", str(tmp_path / "no" / "x.json")], capsys)
+
+
+def test_check_prints_an_error_that_holds_half_of_a_surrogate_pair(tmp_path):
+    program = tmp_path / "program.py"
+    program.write_text("def fn(x):\n    raise ValueError('\\ud800')\n\n\ndef inputs(T):\n    return T.randn(3)\n")
+    command = [sys.executable, "-m", "torchparity", "check", str(program), "--configs", "eager"]
+    done = subprocess.run(command, env=child_environment(), capture_output=True, text=True, timeout=120)
+    assert done.returncode == cli.EXIT_CODES["invalid"] and done.stderr == ""
+    assert "ValueError: \\ud800" in done.stdout
+
+
+def test_check_out_names_reduce_only_for_a_finding_that_reduce_shrinks(tmp_path, capsys):
+    program = tmp_path / "program.py"
+    program.write_text("def fn(x):\n    while True:\n        pass\n\n\ndef inputs(T):\n    return T.randn(3)\n")
+    command = ["check", str(program), "--configs", "eager", "--timeout", "3", "--out", str(tmp_path / "run")]
+    assert main(command) == cli.EXIT_CODES["timeout"]
+    out = capsys.readouterr().out
+    assert "torchparity reduce" not in out and "--timeout" in out
+
+
+@pytest.mark.parametrize("option, value", [("--workers", "two"), ("--minutes", "ten"), ("--seed", "x")])
+def test_an_option_that_takes_a_number_says_so(option, value, tmp_path, calls, capsys):
+    err = usage_error(["fuzz", "--out", str(tmp_path), option, value], capsys)
+    assert f"{value} is not a" in err and "number" in err

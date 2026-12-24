@@ -4,7 +4,7 @@ from pathlib import Path
 
 from torchparity.gui.difference_fields import difference_fields
 from torchparity.gui.run_catalog import RunCatalog, ServedRun
-from torchparity.run_folder import read_json
+from torchparity.run_folder import quoted, read_json
 
 REPORT = "report.md"
 TRIAGE = "triage.json"
@@ -122,7 +122,7 @@ def report_page(catalog: RunCatalog, run_id: str, folder: str) -> dict:
         "report": _text(report) if report else None,
         "report_folder": report_folder,
         "script": _text(script),
-        "command": f"torchparity report {served.path / folder}",
+        "command": f"torchparity report {quoted(served.path / folder)}",
     }
 
 
