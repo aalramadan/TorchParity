@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -733,3 +734,11 @@ def test_check_out_names_reduce_only_for_a_finding_that_reduce_shrinks(tmp_path,
 def test_an_option_that_takes_a_number_says_so(option, value, tmp_path, calls, capsys):
     err = usage_error(["fuzz", "--out", str(tmp_path), option, value], capsys)
     assert f"{value} is not a" in err and "number" in err
+
+
+def test_check_out_names_the_folder_of_a_program_whose_name_holds_spaces_with_plain_characters(tmp_path, capsys):
+    program = tmp_path / "my prog #1 ü.py"
+    program.write_text("import os\n\n\ndef fn(x):\n    os._exit(3)\n\n\ndef inputs(T):\n    return T.randn(3)\n")
+    assert main(["check", str(program), "--configs", "eager", "--out", str(tmp_path / "run")]) == 5
+    [folder] = (tmp_path / "run" / "crashes").iterdir()
+    assert re.fullmatch(r"check-cpu-my-prog-1--[0-9a-f]{8}", folder.name)

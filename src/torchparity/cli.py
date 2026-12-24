@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import signal
 import sys
 import tempfile
@@ -574,7 +575,8 @@ def check_file(path: Path, device: str, configs: list[str], invalid_inputs: bool
         "source": source,
         "name": path.stem,
         "family": "check",
-        "seed": f"{path.stem}-{digest}",
+        # The seed names the finding folder, which stands in shell commands and in addresses of the interface.
+        "seed": f"{re.sub(r'[^A-Za-z0-9._-]+', '-', path.stem)}-{digest}",
         "device": device,
         "configs": configs,
         "invalid_inputs": invalid_inputs,
