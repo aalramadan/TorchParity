@@ -148,6 +148,31 @@ def test_report_script_runs_alone_and_shows_the_difference_of_each_finding_kind(
     assert report.startswith("# [Dynamo] ") and "```python" in report and EXPECTED[name] in output
 
 
+def test_report_names_the_stage_and_the_configurations_that_triage_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(finding_report, "run_script", lambda script, device, python_path="": "output")
+    folder = add_case(tmp_path, "value")
+    verdict = json.loads((folder / "verdict.json").read_text())
+    verdict["findings"][0]["config"] = "inductor"
+    (folder / "verdict.json").write_text(json.dumps(verdict))
+    assert write_report(folder, {}).read_text().startswith("# [Inductor] ")
+    backends = {"eager": False, "aot_eager": False, "aot_eager_decomp_partition": True, "inductor": True}
+    triage = {"config": "inductor", "device": "cpu", "kind": "value", "backends": backends}
+    (folder / "triage.json").write_text(json.dumps({**triage, "component": "decompositions"}))
+    report = write_report(folder, {}).read_text()
+    assert report.startswith("# [decompositions] ")
+    assert "from the least compiled: aot_eager_decomp_partition, inductor. " in report
+    (folder / "triage.json").write_text(json.dumps({**triage, "kind": "dtype", "component": "decompositions"}))
+    assert write_report(folder, {}).read_text().startswith("# [Inductor] ")
+
+
+def test_script_output_leaves_out_a_warning_after_the_two_results(tmp_path):
+    script = tmp_path / "repro.py"
+    script.write_text(
+        "import sys\nprint('compiled result: 2')\nprint('x.py:1: UserWarning: old', file=sys.stderr)\nsys.exit(1)"
+    )
+    assert finding_report.run_script(script, "cpu") == "compiled result: 2\n(exit code 1)"
+
+
 def test_report_names_the_result_of_each_other_build(tmp_path, monkeypatch):
     folder = add_case(tmp_path, "value")
     gone = {"status": "ok", "verdict": {"status": "ok", "findings": []}}
@@ -166,6 +191,7 @@ def test_title_names_the_stage_the_call_and_the_two_types():
 def test_the_title_of_a_value_or_shape_difference_reads_as_a_sentence():
     source = "import torch\n\ndef fn(a0):\n    return (torch.sin(a0),)\n"
     ends = {"value": "different values", "nonfinite": "different NaN or infinite values", "shape": "a different shape"}
+    ends["signed-zero"] = "a different sign of zero"
     for kind, end in ends.items():
         difference = {"path": "[0]['out'][0]", "kind": kind, "severity": "gross", "detail": "d"}
         target = Target("inductor", "cpu", kind, True, "out", "")

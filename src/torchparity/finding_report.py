@@ -53,7 +53,8 @@ def run_script(script: Path, device: str, python_path: str = "", timeout: float 
     elif done.returncode:
         raised = [line for line in done.stderr.splitlines() if EXCEPTION_LINE.match(line)]
         rest = [line for line in done.stderr.splitlines() if line and not line.startswith(" ")]
-        lines += (raised or rest)[-1:] + [f"(exit code {done.returncode})"]
+        # The script itself ends with exit code 1 after its results, where stderr holds warnings at most.
+        lines += (raised or ([] if lines else rest))[-1:] + [f"(exit code {done.returncode})"]
     return "\n".join(lines)
 
 
@@ -62,8 +63,19 @@ def showing_configs(folder: Path, verdict: dict, target: Target) -> list[str]:
     if target.kind.startswith(CRASH):
         runs = (read_json(folder / "crash.json") or {}).get("runs", {})
         return [name for name, run in runs.items() if run.get("status") == "crash"] or [target.config]
-    found = [c for c in CONFIGS if matching_difference(verdict, replace(target, config=c))]
+    triaged = saved_triage(folder, target).get("backends", {})
+    if target.config not in triaged:
+        # Triage kept the options of this configuration under each backend, which no configuration name states.
+        triaged = {}
+    found = [c for c in CONFIGS if triaged.get(c) or matching_difference(verdict, replace(target, config=c))]
     return found or [target.config]
+
+
+def saved_triage(folder: Path, target: Target) -> dict:
+    """Return the triage.json of a finding folder, or an empty dict without one for this difference."""
+    triage = read_json(folder / "triage.json") or {}
+    same = [triage.get(key) for key in ("config", "device", "kind")] == [target.config, target.device, target.kind]
+    return triage if same else {}
 
 
 def title(stage: str, target: Target, source: str, difference: dict | None) -> str:
@@ -83,10 +95,12 @@ def title(stage: str, target: Target, source: str, difference: dict | None) -> s
     uncompiled, _, compiled = types.partition("/")
     if compiled and uncompiled != compiled:
         return f"[{stage}] {what} is {compiled} when compiled and {uncompiled} uncompiled"
-    if target.kind in ("value", "nonfinite"):
-        noun = "different values" if target.kind == "value" else "different NaN or infinite values"
-    else:
-        noun = "a different value" if target.kind == "python" else f"a different {target.kind}"
+    noun = {
+        "value": "different values",
+        "nonfinite": "different NaN or infinite values",
+        "signed-zero": "a different sign of zero",
+        "python": "a different value",
+    }.get(target.kind, f"a different {target.kind}")
     return f"[{stage}] {what} gives {noun} when compiled"
 
 
@@ -132,7 +146,7 @@ def write_report(folder: Path, builds: dict[str, dict]) -> Path:
     script = folder / SCRIPT
     random = bool(verdict.get("random"))
     write_text(script, render_repro(source, target.config, target.device, path, target.kind, random, allowed))
-    stage, _, _ = cause_key(verdict, target, record, source)
+    stage = saved_triage(folder, target).get("component") or cause_key(verdict, target, record, source)[0]
     configs = showing_configs(folder, verdict, target)
     first = configs[0]
     members = _group_members(folder)
