@@ -377,3 +377,8 @@ def test_a_huge_program_is_cut_and_answered_in_a_moment(tmp_path):
         finding = get_json(server, f"/api/finding?run=run&folder={VALUE_FINDING}")
     assert len(finding["program"]) < 300_000 and "cut" in finding["program"][-100:]
     assert time.time() - start < 10
+
+
+def test_a_refused_host_name_comes_with_the_option_that_allows_it(server):
+    response, data = request(server, "/", {"Host": "box.example:8766"})
+    assert response.status == 403 and "--allow-host" in json.loads(data)["error"]

@@ -107,7 +107,7 @@ class GuiRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _respond(self, route: Callable[[], tuple[int, str, bytes]]) -> None:
         if not self._host_allowed():
-            self._send(403, *_error("the server answers only to its own host names"))
+            self._send(403, *_error("this host name is unknown; torchparity gui --allow-host NAME adds it"))
             return
         if self.path.startswith("/api/") and not self._same_origin():
             self._send(403, *_error("the API answers only its own page"))
