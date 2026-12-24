@@ -134,14 +134,12 @@ class InlinePool:
     def run(self, jobs, on_result):
         for job in jobs:
             self.devices.append(job["device"])
-            on_result(run_job({**job, "device": "cpu"}, current=_scratch()))
+            with tempfile.TemporaryDirectory() as folder:
+                result = run_job({**job, "device": "cpu"}, current=Path(folder) / "current.py")
+            on_result(result)
 
     def close(self):
         pass
-
-
-def _scratch():
-    return Path(tempfile.mkdtemp()) / "current.py"
 
 
 def use_backend(monkeypatch, name: str) -> None:
@@ -485,13 +483,13 @@ def inputs(T):
 """
 
 
-def test_a_reduction_keeps_the_stages_before_the_target_free_of_the_difference(monkeypatch):
+def test_a_reduction_keeps_the_stages_before_the_target_free_of_the_difference(tmp_path, monkeypatch):
     # Without its first line flag shows a difference of Dynamo, which every later stage shows too.
     use_backend(monkeypatch, "sin_wrong")
     monkeypatch.setitem(CONFIGS, "sin_wrong", Config("sin_wrong", backend="sin_wrong"))
     source = STAGE_CHANGES
     job = {"id": 0, "source": source, "device": "cpu", "configs": ["eager", "sin_wrong"]}
-    verdict = run_job(job, _scratch())["verdict"]
+    verdict = run_job(job, tmp_path / "current.py")["verdict"]
     target = primary_target(verdict)
     assert target.config == "sin_wrong" and target.clean == ("eager",)
     reducer = Reducer(InlinePool(), target)
