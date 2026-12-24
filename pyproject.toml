@@ -42,6 +42,8 @@ onnxruntime = ["onnxruntime>=1.32", "onnxscript>=0.7"]
 openvino = ["openvino>=2026.5"]
 # The last release of torchax, 0.0.13, fails at import with PyTorch 2.13 and later. The daily builds work.
 torchax = ["torchax>=0.0.14.dev20261023", "jax>=0.12", "jax[tpu]>=0.12; sys_platform == 'linux'"]
+# TorchTPU 0.3.0 holds no library for a PyTorch after 2.15, with which importing torch fails.
+torchtpu = ["torch_tpu>=0.3; sys_platform == 'linux'", "torch<2.16; sys_platform == 'linux'"]
 tvm = ["apache-tvm>=0.27"]
 
 [project.entry-points.torch_dynamo_backends]

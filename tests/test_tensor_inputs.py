@@ -142,9 +142,10 @@ def test_an_unknown_value_profile_is_refused():
         TensorFactory().special(3, profile="huge")
 
 
-def test_a_tpu_check_keeps_its_tensors_on_the_cpu():
-    assert tensor_device("tpu") == "cpu" and tensor_device("cuda") == "cuda"
-    assert TensorFactory("tpu").randn(2, 3).device.type == "cpu"
+def test_a_tpu_check_keeps_its_tensors_on_the_cpu_unless_it_runs_torchtpu():
+    assert tensor_device("tpu") == tensor_device("tpu", ["inductor", "torchax"]) == "cpu"
+    assert tensor_device("tpu", ["torchtpu"]) == "tpu"
+    assert tensor_device("cuda", ["inductor"]) == "cuda" and tensor_device("cpu", ["torchax"]) == "cpu"
 
 
 def test_a_nudge_moves_values_by_one_step_and_draws_the_same_numbers():

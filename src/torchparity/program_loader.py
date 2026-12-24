@@ -34,8 +34,11 @@ def _program_folder() -> Path:
     return _folder
 
 
-def load_module(program: Program) -> types.ModuleType:
-    """Execute the program source as a fresh module, registered in sys.modules."""
+def load_module(program: Program, device: str | None = None) -> types.ModuleType:
+    """Execute the program source as a fresh module, registered in sys.modules.
+
+    With a device, the run is on that one, also where the program names another in its constant DEVICE.
+    """
     name = f"torchparity_program_{next(_counter)}"
     path = _program_folder() / f"{name}.py"
     path.write_text(program.source)
@@ -47,6 +50,8 @@ def load_module(program: Program) -> types.ModuleType:
     except BaseException:
         unload_module(module)
         raise
+    if device is not None and isinstance(getattr(module, "DEVICE", None), str):
+        module.DEVICE = device
     return module
 
 

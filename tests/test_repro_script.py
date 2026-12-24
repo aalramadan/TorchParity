@@ -188,6 +188,12 @@ def test_a_rendered_tpu_finding_keeps_its_tensors_on_the_cpu_and_runs_torchax_on
     assert call in script and script.count("'tpu'") == 1
 
 
+def test_a_rendered_finding_of_torchtpu_runs_both_ways_on_the_tpu_with_products_in_float32():
+    script = render_repro(PROGRAM, "torchtpu", "tpu", "[0]['out'][0]", "value")
+    assert "torch.compile(fn, backend='tpu', dynamic=False)" in script and ".to('tpu')" in script
+    assert 'torch.set_float32_matmul_precision("highest")' in script
+
+
 def test_rendered_scenario_program_with_module_state_runs_each_run_in_a_fresh_module(tmp_path):
     script = render_repro(SCENARIO, "eager", "cpu", "[1][1]", "python")
     assert "runpy.run_path(__file__" in script and "SOURCE" not in script

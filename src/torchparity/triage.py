@@ -103,7 +103,7 @@ def triage(
     in_child = target.config not in stages and (changed or (base is not None and base.compiled_autograd))
     if not in_child:
         for backend in stages:
-            # Every configuration runs torchax on a TPU; the stages before the compiler run on the tensors of the CPU.
+            # A TPU runs torchax or TorchTPU alone; the stages before the compiler run on the tensors of the CPU.
             device = tensor_device(target.device) if backend in LOCALIZATION else target.device
             job([backend], device, f"backend:{backend}", inference)
     other = "cuda" if target.device == "cpu" else "cpu"

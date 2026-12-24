@@ -26,6 +26,7 @@ class Config:
     cuda_only: bool = False
     inference: bool = False
     cpu_only: bool = False
+    tpu_only: bool = False
     # Compiled code that draws its own random numbers cannot match the values of the uncompiled run.
     own_random: bool = False
     fullgraph: bool = False
@@ -122,10 +123,14 @@ CONFIGS = {
             cpu_only=True,
             own_random=True,
         ),
+        Config("torchtpu", backend="tpu", dynamic=False, tpu_only=True, own_random=True),
     )
 }
-# A check on a TPU runs torchax there, whatever configurations it names, against the uncompiled run on the CPU.
-ON_TPU = replace(CONFIGS["torchax"], options=(("platform", "tpu"),))
+# A check on a TPU runs TorchTPU there where its configurations name it, and torchax for any other configuration.
+ON_TPU = {
+    "torchax": replace(CONFIGS["torchax"], options=(("platform", "tpu"),)),
+    "torchtpu": CONFIGS["torchtpu"],
+}
 
 LOCALIZATION = ("eager", "aot_eager", "aot_eager_decomp_partition", "inductor")
 SAMPLED = "inductor-compiled-autograd"
@@ -134,7 +139,7 @@ SAMPLED_SHARE = 0.05
 
 def config_on(name: str, device: str) -> Config:
     """Return the configuration that a check of this name runs on a device."""
-    return ON_TPU if device == "tpu" else CONFIGS[name]
+    return ON_TPU.get(name, ON_TPU["torchax"]) if device == "tpu" else CONFIGS[name]
 
 
 def resolve_configs(names: list[str], device: str) -> list[Config]:
@@ -143,8 +148,12 @@ def resolve_configs(names: list[str], device: str) -> list[Config]:
     if unknown:
         raise ValueError(f"unknown configurations: {', '.join(unknown)}; known: {', '.join(CONFIGS)}")
     if device == "tpu":
-        return [ON_TPU]
-    return [c for c in (CONFIGS[n] for n in names) if not (c.cuda_only if device != "cuda" else c.cpu_only)]
+        if set(ON_TPU) <= set(names):
+            raise ValueError("a TPU serves torchax or torchtpu, one at a time; name one of them")
+        return [ON_TPU["torchtpu" if "torchtpu" in names else "torchax"]]
+    return [
+        c for c in (CONFIGS[n] for n in names) if not (c.tpu_only or (c.cuda_only if device != "cuda" else c.cpu_only))
+    ]
 
 
 def sampled_configs(names: list[str], seed: int) -> list[str]:

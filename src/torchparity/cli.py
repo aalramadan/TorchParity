@@ -176,8 +176,8 @@ def campaign_options() -> argparse.ArgumentParser:
     options.add_argument(
         "--devices",
         default="cpu,cuda",
-        help=f"comma-separated, from: {', '.join(DEVICES)}; tpu checks torchax on a TPU against the CPU"
-        " (default: %(default)s)",
+        help=f"comma-separated, from: {', '.join(DEVICES)}; tpu checks torchax on a TPU against the CPU, or"
+        " torchtpu where --configs names it (default: %(default)s)",
     )
     options.add_argument(
         "--seed", type=natural_int, default=0, help="first seed of a new run folder (default: %(default)s)"
@@ -476,10 +476,10 @@ def campaign_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace
     if family != args.family:
         parser.error(f"{args.out} holds a run of the {family} family; pick another --out, or --family {family}")
     configs = tuple(c for c in args.configs.split(",") if c)
-    unknown = [c for c in configs if c not in CONFIGS]
-    if unknown:
-        parser.error(f"unknown configurations: {', '.join(unknown)}; known: {', '.join(CONFIGS)}")
-    usable = [c for c in configs if any(resolve_configs([c], d) for d in devices)]
+    try:
+        usable = [device for device in devices if resolve_configs(list(configs), device)]
+    except ValueError as exc:
+        parser.error(str(exc))
     if configs and not usable:
         parser.error(f"none of the configurations {', '.join(configs)} runs on {', '.join(devices)}")
     return (

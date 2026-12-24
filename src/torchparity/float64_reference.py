@@ -53,7 +53,7 @@ class CallsInContext:
 
 
 class RandomDraws:
-    """Notes whether the calls of a target draw from the CPU or CUDA generator."""
+    """Notes whether the calls of a target draw from the generator of the CPU or of the device of the run."""
 
     def __init__(self, device: str):
         self.device = device
@@ -63,6 +63,8 @@ class RandomDraws:
         states = [torch.get_rng_state()]
         if self.device == "cuda":
             states.append(torch.cuda.get_rng_state())
+        elif self.device == "tpu":
+            states.append(torch.accelerator.random.get_rng_state())
         return states
 
     @contextmanager

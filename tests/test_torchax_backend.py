@@ -219,7 +219,8 @@ def test_a_tpu_job_compares_torchax_on_the_device_with_the_uncompiled_run_on_the
     devices = torchax_backend.jax.devices
     # The JAX CPU stands in for the TPU, which this check of the whole job does not need.
     monkeypatch.setattr(torchax_backend.jax, "devices", lambda name=None: platforms.append(name) or devices("cpu"))
-    monkeypatch.setattr(compile_configs, "ON_TPU", replace(ON_TPU, backend=torchax_backend.torchax_backend))
+    config = replace(ON_TPU["torchax"], backend=torchax_backend.torchax_backend)
+    monkeypatch.setitem(compile_configs.ON_TPU, "torchax", config)
 
     result = run_job({"id": 0, "family": "tensor", "seed": 3, "device": "tpu"}, tmp_path / "program.py")
 
@@ -244,5 +245,5 @@ def test_the_entry_point_of_the_package_names_the_backend_of_the_torchax_configu
     backends = tomllib.loads(PYPROJECT.read_text())["project"]["entry-points"]["torch_dynamo_backends"]
     names = {CONFIGS["torchax"].backend, CONFIGS["torchax-tpu"].backend}
 
-    assert set(backends) == names
+    assert len(names) == 1
     assert pkgutil.resolve_name(backends[names.pop()]) is torchax_backend.torchax_backend

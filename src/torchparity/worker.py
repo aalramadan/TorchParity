@@ -33,6 +33,7 @@ ENVIRONMENT_FAILURES = (
     "CUDA_HOME environment variable is not set",
     "Python.h",
     "The TPU is already in use",
+    "failed to retrieve the PjRt client",
     "MemoryError",
     "Resource temporarily unavailable",
 )
@@ -182,7 +183,7 @@ def run_job(job: dict, current: Path) -> dict:
         if job.get("source") is not None:
             program = Program(job["source"], job.get("name", "program"), job.get("meta", {}))
         else:
-            program = generate(job["family"], job["seed"], job["device"])
+            program = generate(job["family"], job["seed"], job["device"], job.get("configs") or ())
         result["source"] = program.source
         result["name"] = program.name
         current.write_text(program.source)

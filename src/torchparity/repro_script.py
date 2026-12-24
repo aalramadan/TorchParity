@@ -8,6 +8,8 @@ from torchparity.tensor_inputs import SPECIAL_VALUES, float_profile, tensor_devi
 
 SETTINGS = ("GRAD", "CALLS", "PROBE", "VARIANTS")
 KEPT_FUNCTIONS = ("fn", "scenario", "inputs", "make_data", "build")
+# TorchTPU multiplies float32 matrices in bfloat16 unless a program asks for more, as a check does.
+FULL_PRECISION = 'torch.set_float32_matmul_precision("highest")'
 
 SPECIAL_HELPER = """
 def special(shape, dtype, p=0.4):
@@ -240,7 +242,8 @@ def render_repro(
     without_factory = {
         s.name for s in tree.body if isinstance(s, ast.FunctionDef) and s.args.args and s.args.args[-1].arg == "T"
     }
-    rewriter = _FactoryCallRewriter(tensor_device(device), without_factory)
+    tensors = tensor_device(device, [config_name])
+    rewriter = _FactoryCallRewriter(tensors, without_factory)
     # A setting that the program itself reads, such as CALLS in a scenario, stays in the script.
     read = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
     body = []
@@ -284,6 +287,8 @@ def render_repro(
         imports += "\nfrom torch._dynamo import compiled_autograd"
     if callable(config.backend):
         imports += f"\n\nfrom torchparity.{config.backend.__name__} import {config.backend.__name__}"
+    if tensors == "tpu":
+        imports += "\n\n" + FULL_PRECISION
     helpers = []
     if rewriter.uses_special:
         values = _python_literal(list(SPECIAL_VALUES))

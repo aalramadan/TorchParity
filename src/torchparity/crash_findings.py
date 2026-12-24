@@ -5,6 +5,7 @@ from torchparity.child_check import KILL_CODES, check_in_child
 from torchparity.compile_configs import CONFIGS, resolve_configs
 from torchparity.reduce import CRASH, Target
 from torchparity.run_folder import read_json, write_json
+from torchparity.tensor_inputs import tensor_device
 
 CRASH_CONFIGS = ("eager", "aot_eager", "aot_eager_decomp_partition", "inductor", "inductor-dynamic")
 UNCOMPILED = "uncompiled"
@@ -27,7 +28,7 @@ def localize_crash(source: str, device: str, expected_exit: int | None = None, s
     was in, adds its configuration.
     """
     names = crash_configs(device, stage)
-    items = [{"source": source, "device": device, "config": None}]
+    items = [{"source": source, "device": tensor_device(device, names), "config": None}]
     items += [{"source": source, "device": device, "config": name} for name in names]
     build, results = check_in_child(items)
     runs = {

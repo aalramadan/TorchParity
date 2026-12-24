@@ -101,10 +101,10 @@ def test_run_rejects_a_gpu_that_pytorch_cannot_use(tmp_path, calls, capsys, monk
     assert calls == []
 
 
-def test_run_on_a_tpu_that_jax_cannot_see_exits_with_2_and_names_what_is_missing(tmp_path, calls, capsys, monkeypatch):
-    monkeypatch.setattr(preflight, "tpu_problem", lambda: "ModuleNotFoundError: No module named 'jax'")
+def test_run_on_a_tpu_that_nothing_sees_exits_with_2_and_names_what_is_missing(tmp_path, calls, capsys, monkeypatch):
+    monkeypatch.setattr(preflight, "tpu_problem", lambda: "JAX: ModuleNotFoundError: No module named 'jax'")
     error = usage_error(["run", "--out", str(tmp_path), "--devices", "tpu"], capsys)
-    assert "tpu: JAX sees no TPU (ModuleNotFoundError: No module named 'jax')" in error
+    assert "neither JAX nor TorchTPU sees a TPU (JAX: ModuleNotFoundError: No module named 'jax')" in error
     assert calls == []
 
 
@@ -115,12 +115,25 @@ def test_a_campaign_takes_a_tpu_without_other_devices(tmp_path, calls, capsys, m
     assert calls == []
 
 
-def test_check_on_a_tpu_that_jax_cannot_see_names_what_is_missing(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(preflight, "tpu_problem", lambda: "ModuleNotFoundError: No module named 'jax'")
+def test_a_campaign_on_a_tpu_takes_torchax_or_torchtpu(tmp_path, calls, capsys, monkeypatch):
+    monkeypatch.setitem(preflight.DEVICES, "tpu", lambda: True)
+    error = usage_error(["fuzz", "--out", str(tmp_path), "--devices", "tpu", "--configs", "torchax,torchtpu"], capsys)
+    assert "a TPU serves torchax or torchtpu, one at a time" in error
+    assert calls == []
+
+
+def test_a_campaign_refuses_torchtpu_without_a_tpu(tmp_path, calls, capsys):
+    error = usage_error(["fuzz", "--out", str(tmp_path), "--devices", "cpu", "--configs", "torchtpu"], capsys)
+    assert "none of the configurations torchtpu runs on cpu" in error
+    assert calls == []
+
+
+def test_check_on_a_tpu_that_nothing_sees_names_what_is_missing(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(preflight, "tpu_problem", lambda: "JAX: ModuleNotFoundError: No module named 'jax'")
     program = tmp_path / "program.py"
     program.write_text("def fn(x):\n    return x + 1\n\n\ndef inputs(T):\n    return T.randn(3)\n")
     error = usage_error(["check", str(program), "--device", "tpu"], capsys)
-    assert "JAX sees no TPU (ModuleNotFoundError: No module named 'jax')" in error
+    assert "neither JAX nor TorchTPU sees a TPU (JAX: ModuleNotFoundError: No module named 'jax')" in error
 
 
 def test_a_device_added_to_the_device_table_is_accepted_by_every_command(tmp_path, calls, monkeypatch):

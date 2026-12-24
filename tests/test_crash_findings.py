@@ -1,3 +1,4 @@
+import pytest
 from test_reduce import SEGFAULTS
 
 from torchparity import crash_findings
@@ -29,6 +30,19 @@ def test_a_crash_counts_only_when_a_fresh_child_dies_with_the_same_signal(monkey
     monkeypatch.setattr(crash_findings, "check_in_child", lambda items: ({"torch": "x"}, [{"status": "ok"}, abort]))
     assert localize_crash("", "cpu", expected_exit=-11)["config"] is None
     assert localize_crash("", "cpu", expected_exit=-6)["config"] == "eager"
+
+
+@pytest.mark.parametrize(("stage", "tensors"), [("torchtpu", "tpu"), ("torchax", "cpu")])
+def test_the_uncompiled_run_of_a_crash_on_a_tpu_keeps_the_device_of_its_tensors(monkeypatch, stage, tensors):
+    given = []
+
+    def recorded(items):
+        given.extend((item["config"], item["device"]) for item in items)
+        return {}, [{"status": "ok"} for _ in items]
+
+    monkeypatch.setattr(crash_findings, "check_in_child", recorded)
+    localize_crash("", "tpu", stage=stage)
+    assert given[0] == (None, tensors) and (stage, "tpu") in given
 
 
 def test_a_worker_killed_by_sigkill_is_no_crash_finding(tmp_path):

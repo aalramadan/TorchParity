@@ -774,6 +774,21 @@ def test_program_without_a_difference_skips_the_repeat_of_the_uncompiled_run(mon
     assert kinds == ["uncompiled", "float64", "compiled"]
 
 
+@pytest.mark.parametrize(("name", "tensors"), [("torchtpu", "tpu"), ("torchax", "cpu")])
+def test_a_check_on_a_tpu_places_its_tensors_where_the_library_takes_them(monkeypatch, name, tensors):
+    runs = []
+    real = checking.run_program
+
+    def recorded(program, device, config=None, reference=False, **kwargs):
+        runs.append((device, config.name if config is not None else "float64" if reference else "uncompiled"))
+        config = CONFIGS["eager"] if config is not None else None
+        return real(program, "cpu", config=config, reference=reference, **kwargs)
+
+    monkeypatch.setattr(checking, "run_program", recorded)
+    assert check_program(Program(VIEWS), "tpu", resolve_configs([name], "tpu")).status == "ok"
+    assert runs == [(tensors, "uncompiled"), ("cpu", "float64"), (tensors, name)]
+
+
 RANDOM_NUMBER = """
 import torch
 
