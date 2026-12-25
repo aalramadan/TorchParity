@@ -373,3 +373,9 @@ def test_a_run_with_only_timeouts_ends_with_the_command_that_rechecks_one_and_no
     line = fuzz.closing_line(tmp_path)
     assert "torchparity reduce" not in line
     assert f"torchparity check {folder / 'program.py'} --device cpu --timeout" in line
+
+
+def test_the_recheck_of_a_timeout_under_drawn_options_names_them(tmp_path):
+    name = "inductor-options:cpp.simdlen=1+use_dce=False"
+    (tmp_path / "verdict.json").write_text(json.dumps({"device": "cpu", "stage": name}))
+    assert f" --configs {name} " in fuzz.recheck_command(tmp_path)

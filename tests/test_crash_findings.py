@@ -2,7 +2,7 @@ import pytest
 from test_reduce import SEGFAULTS
 
 from torchparity import crash_findings
-from torchparity.crash_findings import crash_record, crash_target, localize_crash
+from torchparity.crash_findings import crash_configs, crash_record, crash_target, localize_crash
 from torchparity.finding_causes import cause_key
 from torchparity.findings import PER_GROUP, reduce_plan
 from torchparity.run_folder import write_json
@@ -84,3 +84,9 @@ def test_a_crash_of_the_uncompiled_run_groups_under_the_stage_uncompiled():
     record = {"config": "uncompiled", "signal": "SIGSEGV", "exit": -11, "frames": ["a.py:f"]}
     target = crash_target(record, "cpu")
     assert cause_key({"status": "crash"}, target, record, "")[0] == "uncompiled"
+
+
+def test_a_crash_under_drawn_options_is_rerun_under_the_same_options():
+    name = "inductor-options:use_dce=False"
+    assert crash_configs("cpu", name)[-1] == name
+    assert "float64" not in crash_configs("cpu", "float64")
