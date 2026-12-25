@@ -349,7 +349,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--workers", type=positive_int, default=4, help="check processes at once, at most 4 (default: %(default)s)"
     )
     tri.add_argument("--build", action="append", default=[], help=BUILD_HELP)
-    tri.add_argument("--devices", help="the devices to rerun a finding on, such as cpu or cpu,cuda; default: both")
+    tri.add_argument(
+        "--devices",
+        default="cpu,cuda",
+        help="the devices to rerun a finding on, where this machine has them (default: %(default)s)",
+    )
     add_gui_parser(sub)
     return parser
 
@@ -465,7 +469,7 @@ def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
             builds = {name: build["paths"] for name, build in resolve_builds(args.build).items()}
         except ValueError as exc:
             parser.error(str(exc))
-        devices = checked_devices(parser, args.devices) if args.devices else None
+        devices = checked_devices(parser, args.devices)
         with lock_run(args.run, "triage"):
             triage_groups(args.run, min(args.workers, 4), builds, devices=devices)
         print(f"saved triage.json in the first folder of each group and {args.run / 'groups.json'}")

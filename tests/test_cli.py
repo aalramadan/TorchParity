@@ -93,6 +93,16 @@ def test_triage_rejects_an_unknown_device_with_exit_code_2(tmp_path, calls, caps
     assert calls == []
 
 
+@pytest.mark.parametrize(("gpu", "devices"), [(True, ("cpu", "cuda")), (False, ("cpu",))])
+def test_triage_reruns_a_finding_on_the_devices_of_the_machine(tmp_path, monkeypatch, gpu, devices):
+    seen = []
+    monkeypatch.setattr(cli, "triage_groups", lambda *args, **kwargs: seen.append(kwargs["devices"]))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: gpu)
+    (tmp_path / "results.jsonl").write_text("")
+    assert main(["triage", str(tmp_path)]) == 0
+    assert seen == [devices]
+
+
 def test_run_rejects_a_gpu_that_pytorch_cannot_use(tmp_path, calls, capsys, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     assert "none of the requested devices is available" in usage_error(
