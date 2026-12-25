@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 import torch
@@ -25,6 +26,7 @@ PACKAGE = str(Path(__file__).resolve().parents[1])
 FRAME = re.compile(r'^\s+File "(?P<file>[^"]+)", line (?P<line>\d+) in (?P<function>\S+)')
 
 
+CHECK_MODULE = "torchparity.child_check"
 KILLED = "killed"
 KILL_CODES = (-9, 137)
 
@@ -42,17 +44,20 @@ def child_environment(python_path: str = "", device: str = "cpu") -> dict:
     )
 
 
-def check_in_child(items: list[dict], python_path: str = "", timeout: float = 600.0) -> tuple[dict, list[dict]]:
+def check_in_child(
+    items: list[dict], python_path: str = "", timeout: float = 600.0, module: str = CHECK_MODULE
+) -> tuple[dict, list[dict]]:
     """Check each program under its configuration in child processes; return the build and one result per item.
 
     An item holds source, device, config, and optionally invalid_inputs. A result holds the verdict, the
-    innermost exception of a compile error, or the signal and the stack of a child that died.
+    innermost exception of a compile error, or the signal and the stack of a child that died. Another module
+    whose main answers the items in the same way can take the place of the check.
     """
     results: list[dict] = []
     build: dict = {}
     retried = False
     while True:
-        lines, ended = _run_child(items[len(results) :], python_path, timeout)
+        lines, ended = _run_child(items[len(results) :], python_path, timeout, module)
         if lines:
             build = build or lines[0]
             results += lines[1:]
@@ -99,11 +104,11 @@ def resolve_builds(items: list[str]) -> dict[str, dict]:
     return builds
 
 
-def _run_child(items: list[dict], python_path: str, timeout: float) -> tuple[list[dict], dict | None]:
+def _run_child(items: list[dict], python_path: str, timeout: float, module: str) -> tuple[list[dict], dict | None]:
     folder = Path(tempfile.mkdtemp(prefix="torchparity-child-"))
     jobs, out, err = folder / "jobs.json", folder / "results.jsonl", folder / "stderr.txt"
     jobs.write_text(json.dumps(items))
-    command = [sys.executable, "-X", "faulthandler", "-m", "torchparity.child_check", str(jobs), str(out)]
+    command = [sys.executable, "-X", "faulthandler", "-m", module, str(jobs), str(out)]
     environment = child_environment(python_path, "tpu" if any(i["device"] == "tpu" for i in items) else "cpu")
     try:
         with (
@@ -252,8 +257,8 @@ def check_item(item: dict) -> dict:
     return result
 
 
-def main(argv: list[str]) -> int:
-    """Check the jobs of a JSON file and append one result line per job to the output file."""
+def main(argv: list[str], answer: Callable[[dict], dict] = check_item) -> int:
+    """Check the jobs of a JSON file, or answer them otherwise, and append one result line per job to a file."""
     end_with_parent()
     items = json.loads(Path(argv[0]).read_text())
     # The parent removes the folder of the jobs, also after a crash; Inductor keeps its usual cache.
@@ -263,7 +268,7 @@ def main(argv: list[str]) -> int:
         out.write(json.dumps(running_build()) + "\n")
         out.flush()
         for item in items:
-            out.write(json.dumps(check_item(item)) + "\n")
+            out.write(json.dumps(answer(item)) + "\n")
             out.flush()
     return 0
 

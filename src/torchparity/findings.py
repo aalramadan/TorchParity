@@ -12,10 +12,11 @@ from torchparity.device_access import usable_workers
 from torchparity.finding_causes import cause_key
 from torchparity.found_bugs import matching_bug
 from torchparity.fuzz import FINDING_FOLDERS, counted, timeout_folders, timeout_line
+from torchparity.inductor_bisect import cause_text
 from torchparity.reduce import CRASH, Reducer, Target, matching_difference
 from torchparity.repro_script import render_repro
 from torchparity.run_folder import quoted, read_json, write_json, write_text
-from torchparity.triage import check_with_build, primary_target, triage
+from torchparity.triage import bisect_finding, check_with_build, primary_target, triage
 from torchparity.worker_pool import WorkerPool
 
 
@@ -385,7 +386,7 @@ def triage_groups(
 ) -> list[dict]:
     """Triage the first finding of each group and save the result beside its reduced program.
 
-    A group triaged before gets only the builds that its saved result lacks.
+    A group triaged before gets only the builds and the cause inside Inductor that its saved result lacks.
     """
     reports = []
     groups = group_findings(run)
@@ -400,14 +401,19 @@ def triage_groups(
                 continue
             source = (folder / "reduced.py").read_text()
             missing = {name: path for name, path in builds.items() if name not in (saved or {}).get("builds", {})}
-            if saved is not None and not missing:
+            uncaused = saved is not None and "inductor_cause" not in saved and "backends" in saved
+            if saved is not None and not missing and not uncaused:
                 reports.append(saved)
                 continue
             label = f"group {number} of {len(groups)}, {group['folders'][0]} ({group['stage']} {group['kind']})"
             if saved is not None:
-                print(f"checking {label} on {', '.join(missing)}", flush=True)
+                if missing:
+                    print(f"checking {label} on {', '.join(missing)}", flush=True)
                 for name, path in missing.items():
                     saved["builds"][name] = check_with_build(source, target, path)
+                if uncaused:
+                    print(f"looking for the cause of {label}", flush=True)
+                    saved["inductor_cause"] = bisect_finding(source, target, saved["backends"])
                 report = saved
             else:
                 print(f"triaging {label}", flush=True)
@@ -423,7 +429,7 @@ def triage_groups(
 
 
 def triage_line(report: dict) -> str:
-    """Return one line on a triaged group: whether it repeats, its component, and each other build."""
+    """Return one line on a triaged group: whether it repeats, its component, its cause, and each other build."""
     builds = "; ".join(
         f"{name} ({result.get('torch')}): {'shows it' if result.get('mismatch') else 'does not show it'}"
         for name, result in report["builds"].items()
@@ -432,4 +438,6 @@ def triage_line(report: dict) -> str:
         line = f"the difference no longer repeats on this build: {report['reproduced']} repeats showed it"
     else:
         line = f"repeats {report['reproduced']}, first shown by {report['component'] or 'no single backend'}"
+        if report.get("inductor_cause"):
+            line += f"; {cause_text(report['inductor_cause'])}"
     return line + (f"; {builds}" if builds else "")

@@ -8,6 +8,7 @@ import pytest
 from test_gui_server import IREE, NIGHTLY, VALUE_FINDING, served
 
 from torchparity.gui.static_export import export_pages
+from torchparity.inductor_bisect import cause
 
 playwright = pytest.importorskip("playwright.sync_api")
 expect = playwright.expect
@@ -152,6 +153,15 @@ def test_finding_page_gives_the_triage_of_each_configuration_and_build(page):
     expect(triage).to_contain_text("3 of 3")
     expect(triage.locator("tr", has_text="aot_eager_decomp_partition")).to_contain_text("shows it")
     expect(triage.locator("tr", has_text="nightly")).to_contain_text("2.17.0.dev20261223+cu132")
+
+
+def test_finding_page_names_the_cause_inside_inductor(page, runs):
+    file = runs[1] / "findings" / "python-cpu-16288" / "triage.json"
+    named = cause("post_grad_passes", 3, "remove_noop_ops")
+    file.write_text(json.dumps({**json.loads(file.read_text()), "inductor_cause": named}))
+    open_page(page, "#/finding/python-nightly/findings/python-cpu-16288")
+    triage = page.locator("section.panel", has=page.get_by_role("heading", name="Triage"))
+    expect(triage).to_contain_text("caused in Inductor by the pass remove_noop_ops (number 3 of post_grad_passes).")
 
 
 def test_finding_page_folds_a_long_stretch_of_removed_lines_until_asked(page):

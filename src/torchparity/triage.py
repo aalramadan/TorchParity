@@ -5,6 +5,7 @@ from typing import Protocol
 from torchparity.child_check import check_in_child, config_fields
 from torchparity.compile_configs import CONFIGS, LOCALIZATION, Config, resolve_configs
 from torchparity.finding_causes import stage_of
+from torchparity.inductor_bisect import bisect_backend, bisect_in_child
 from torchparity.reduce import (
     CRASH,
     CheckPool,
@@ -131,6 +132,7 @@ def triage(
         build_reports = {name: future.result() for name, future in builds.items()}
     reproduced = sum(keeps_target(by_tag.get(f"repeat{i}", {}), target) for i in range(repeats))
     first = next((b for b in stages if backends[b]), None)
+    inductor_cause = bisect_finding(source, target, backends) if reproduced else None
     return {
         "config": target.config,
         "device": target.device,
@@ -138,6 +140,7 @@ def triage(
         "reproduced": f"{reproduced} of {repeats}",
         "backends": backends,
         "component": COMPONENTS.get(first, stage_of(first)) if first else None,
+        "inductor_cause": inductor_cause,
         "other_device": (
             {
                 "device": other,
@@ -151,6 +154,15 @@ def triage(
         else None,
         "builds": build_reports,
     }
+
+
+def bisect_finding(source: str, target: Target, backends: dict[str, bool]) -> dict | None:
+    """Return what the bisection of a finding names inside Inductor, or None where Inductor does not show it first."""
+    backend = bisect_backend(backends)
+    base = CONFIGS.get(target.config)
+    if backend is None or base is None:
+        return None
+    return bisect_in_child(source, target, localized_config(base, backend), backend)
 
 
 def localization_configs(name: str) -> tuple[str, ...]:

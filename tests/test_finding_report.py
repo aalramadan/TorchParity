@@ -7,6 +7,7 @@ import pytest
 import torchparity.finding_report as finding_report
 from torchparity.finding_report import title, write_report
 from torchparity.found_bugs import FOUND_BUGS
+from torchparity.inductor_bisect import cause
 from torchparity.reduce import Target
 
 HEAD = "import ctypes\n\nimport torch\n\n"
@@ -163,6 +164,15 @@ def test_report_names_the_stage_and_the_configurations_that_triage_found(tmp_pat
     assert "from the least compiled: aot_eager_decomp_partition, inductor. " in report
     (folder / "triage.json").write_text(json.dumps({**triage, "kind": "dtype", "component": "decompositions"}))
     assert write_report(folder, {}).read_text().startswith("# [Inductor] ")
+
+
+def test_report_names_the_cause_inside_inductor_that_triage_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(finding_report, "run_script", lambda script, device, python_path="": "output")
+    folder = add_case(tmp_path, "value")
+    triage = {"config": "eager", "device": "cpu", "kind": "value", "inductor_cause": cause("lowerings", 4, "sin")}
+    (folder / "triage.json").write_text(json.dumps(triage))
+    report = write_report(folder, {}).read_text()
+    assert "The bisector of PyTorch: caused in Inductor by the lowering of sin (number 4 of lowerings).\n" in report
 
 
 def test_script_output_leaves_out_a_warning_after_the_two_results(tmp_path):

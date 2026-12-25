@@ -20,7 +20,9 @@ Current thread 0x00007f (most recent call first):
 
 def test_check_in_child_returns_one_result_per_item_when_the_child_dies_after_the_last_result(monkeypatch):
     died = {"status": "crash", "signal": "SIGSEGV"}
-    monkeypatch.setattr(child_check, "_run_child", lambda items, path, timeout: ([{"torch": "x"}, {}, {}], died))
+    monkeypatch.setattr(
+        child_check, "_run_child", lambda items, path, timeout, module: ([{"torch": "x"}, {}, {}], died)
+    )
     build, results = check_in_child([{}, {}], "")
     assert build == {"torch": "x"} and results == [{}, {}]
 
@@ -28,7 +30,7 @@ def test_check_in_child_returns_one_result_per_item_when_the_child_dies_after_th
 def test_check_in_child_restarts_after_a_crash_and_checks_the_rest(monkeypatch):
     died = {"status": "crash", "signal": "SIGSEGV"}
     runs = iter([([{"torch": "x"}], died), ([{"torch": "x"}, {"status": "ok"}], None)])
-    monkeypatch.setattr(child_check, "_run_child", lambda items, path, timeout: next(runs))
+    monkeypatch.setattr(child_check, "_run_child", lambda items, path, timeout, module: next(runs))
     assert check_in_child([{}, {}], "")[1] == [died, {"status": "ok"}]
 
 
@@ -56,7 +58,7 @@ def test_a_child_killed_by_sigkill_is_reported_as_killed_and_its_item_is_retried
     killed = child_check.died(-9, "")
     assert killed["status"] == "killed" and killed["detail"] == "killed, likely out of memory"
     runs = iter([([{"torch": "x"}], killed), ([{"torch": "x"}, {"status": "ok"}], None)])
-    monkeypatch.setattr(child_check, "_run_child", lambda items, path, timeout: next(runs))
+    monkeypatch.setattr(child_check, "_run_child", lambda items, path, timeout, module: next(runs))
     assert check_in_child([{}], "")[1] == [{"status": "ok"}]
 
 

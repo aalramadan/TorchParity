@@ -10,6 +10,7 @@ from torchparity.compile_configs import CONFIGS, config_on
 from torchparity.finding_causes import cause_key, differing_call
 from torchparity.findings import group_findings, reduction_of, saved_target, target_of, verdict_of
 from torchparity.fuzz import recheck_command
+from torchparity.inductor_bisect import cause_text
 from torchparity.reduce import CRASH, Target, leaf_type, matching_difference
 from torchparity.repro_script import compile_call, render_repro
 from torchparity.run_folder import read_json, running_build, write_text
@@ -148,7 +149,8 @@ def write_report(folder: Path, builds: dict[str, dict]) -> Path:
     script = folder / SCRIPT
     random = bool(verdict.get("random"))
     write_text(script, render_repro(source, target.config, target.device, path, target.kind, random, allowed))
-    stage = saved_triage(folder, target).get("component") or cause_key(verdict, target, record, source)[0]
+    triage = saved_triage(folder, target)
+    stage = triage.get("component") or cause_key(verdict, target, record, source)[0]
     configs = showing_configs(folder, verdict, target)
     first = configs[0]
     members = _group_members(folder)
@@ -172,6 +174,8 @@ def write_report(folder: Path, builds: dict[str, dict]) -> Path:
         f"Configurations that show the difference, from the least compiled: {', '.join(configs)}. "
         f"The first is `{first}`.",
     ]
+    if triage.get("inductor_cause"):
+        lines += ["", f"The bisector of PyTorch: {cause_text(triage['inductor_cause'])}."]
     if len(members) > 1:
         same = f"Findings of the run with the same stage, kind, and cause ({len(members)}): {', '.join(members)}."
         lines += ["", same]

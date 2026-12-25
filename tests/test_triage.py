@@ -10,6 +10,7 @@ from torchparity import findings
 from torchparity import triage as triage_module
 from torchparity.compile_configs import CONFIGS, Config
 from torchparity.findings import triage_groups, triage_line
+from torchparity.inductor_bisect import cause
 from torchparity.triage import check_with_build, localization_configs, localized_config, primary_target, triage
 from torchparity.worker import run_job
 
@@ -181,3 +182,54 @@ def test_triage_frees_the_tpu_before_other_builds_check_a_finding_there(monkeypa
     target = replace(mismatch_target("sin_wrong"), device="tpu")
     triage(GRADIENT_SIN, target, NotingPool(), {"old": "/old", "new": "/new"}, repeats=1)
     assert events == ["checked", "freed", "/old", "/new"]
+
+
+def test_triage_bisects_a_finding_that_inductor_shows_first(monkeypatch):
+    bisected = []
+
+    def bisect(source, target, config, backend):
+        bisected.append((target.config, config.options, backend))
+        return cause("lowerings", 0, "sin")
+
+    monkeypatch.setattr(triage_module, "bisect_in_child", bisect)
+    options = (("pattern_matcher", False),)
+    monkeypatch.setitem(CONFIGS, "sin_wrong", Config("sin_wrong", backend="inductor", options=options))
+    target = mismatch_target("sin_wrong")
+    clean = dict.fromkeys(("eager", "aot_eager", "aot_eager_decomp_partition"), False)
+    assert triage_module.bisect_finding(GRADIENT_SIN, target, {**clean, "inductor": True}) == cause(
+        "lowerings", 0, "sin"
+    )
+    assert triage_module.bisect_finding(GRADIENT_SIN, target, {**clean, "eager": True, "inductor": True}) is None
+    assert triage_module.bisect_finding(GRADIENT_SIN, target, {**clean, "openvino": True}) is None
+    assert bisected == [("sin_wrong", options, "inductor")]
+
+
+def test_triage_line_names_the_cause_inside_inductor():
+    report = {"reproduced": "3 of 3", "component": "Inductor", "builds": {}}
+    named = cause("lowerings", 1, "sin", "emulate_precision_casts=True")
+    assert triage_line({**report, "inductor_cause": named}) == (
+        "repeats 3 of 3, first shown by Inductor; caused in Inductor by the lowering of sin (number 1 of lowerings), "
+        "and the option emulate_precision_casts=True removes the difference"
+    )
+    assert triage_line({**report, "inductor_cause": None}) == "repeats 3 of 3, first shown by Inductor"
+
+
+def test_triage_groups_bisects_a_group_whose_saved_triage_lacks_the_cause(tmp_path, monkeypatch):
+    folder = tmp_path / "findings" / "a"
+    folder.mkdir(parents=True)
+    (folder / "reduced.py").write_text(GRADIENT_SIN)
+    saved = {"reproduced": "3 of 3", "component": "Inductor", "builds": {}, "backends": {"inductor": True}}
+    (folder / "triage.json").write_text(json.dumps(saved))
+    group = {"folders": ["findings/a"], "stage": "Inductor", "kind": "value", "count": 1}
+    bisected = []
+    monkeypatch.setattr(findings, "group_findings", lambda run: [group])
+    monkeypatch.setattr(findings, "target_of", lambda folder, verdict: mismatch_target("inductor"))
+    monkeypatch.setattr(findings, "verdict_of", lambda folder: {})
+    monkeypatch.setattr(findings, "WorkerPool", lambda *args, **kwargs: InlinePool())
+    monkeypatch.setattr(
+        findings, "bisect_finding", lambda *args: bisected.append(args[2]) or cause("lowerings", 0, "sin")
+    )
+    for _ in range(2):
+        triage_groups(tmp_path, 1, {})
+    assert bisected == [{"inductor": True}]
+    assert json.loads((folder / "triage.json").read_text())["inductor_cause"]["text"] == "sin"
