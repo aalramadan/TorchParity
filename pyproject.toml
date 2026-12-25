@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torchparity"
-version = "0.3.0.dev0"
+version = "0.2.0"
 description = "Finds the PyTorch programs whose results change under torch.compile"
 readme = { file = "README.md", content-type = "text/markdown" }
 license = "GPL-3.0-or-later"
