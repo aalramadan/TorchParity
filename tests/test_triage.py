@@ -215,8 +215,8 @@ def test_triage_line_names_the_cause_inside_inductor():
     report = {"reproduced": "3 of 3", "component": "Inductor", "builds": {}}
     named = cause("lowerings", 1, "sin", "emulate_precision_casts=True")
     assert triage_line({**report, "inductor_cause": named}) == (
-        "repeats 3 of 3, first shown by Inductor; caused in Inductor by the lowering of sin (number 1 of lowerings), "
-        "and the option emulate_precision_casts=True removes the difference"
+        "repeats 3 of 3, first shown by Inductor; the difference starts with the lowering of sin "
+        "(number 1 of lowerings), and the option emulate_precision_casts=True removes it"
     )
     assert triage_line({**report, "inductor_cause": None}) == "repeats 3 of 3, first shown by Inductor"
 

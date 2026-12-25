@@ -177,7 +177,7 @@ def write_report(folder: Path, builds: dict[str, dict]) -> Path:
         f"The first is `{first}`.",
     ]
     if triage.get("inductor_cause"):
-        lines += ["", f"The bisector of PyTorch: {cause_text(triage['inductor_cause'])}."]
+        lines += ["", f"Bisection of Inductor: {cause_text(triage['inductor_cause'])}."]
     if triage.get("options_needed") is not None:
         lines += ["", f"Drawn options of Inductor: {options_text(triage['options_needed'])}."]
     if len(members) > 1:

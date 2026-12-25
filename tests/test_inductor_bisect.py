@@ -124,11 +124,11 @@ def test_only_a_difference_that_the_earlier_stages_lack_is_bisected():
 
 def test_cause_text_names_the_part_or_the_reason():
     assert cause_text(cause("joint_graph_passes", 1, "constant_fold_uniform_value")) == (
-        "caused in Inductor by the pass constant_fold_uniform_value (number 1 of joint_graph_passes)"
+        "the difference starts with the pass constant_fold_uniform_value (number 1 of joint_graph_passes)"
     )
     assert cause_text(cause("inductor_layout_optimization", option="layout_optimization=False")) == (
-        "in Inductor, the option layout_optimization=False removes the difference"
+        "the option layout_optimization=False removes the difference"
     )
     assert cause_text(cause(unsettled="the program is nondeterministic")) == (
-        "no cause inside Inductor found: the program is nondeterministic"
+        "no cause found inside Inductor: the program is nondeterministic"
     )

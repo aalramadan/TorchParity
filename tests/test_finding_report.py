@@ -173,7 +173,7 @@ def test_report_names_the_cause_inside_inductor_that_triage_found(tmp_path, monk
     triage["options_needed"] = ["use_dce=False"]
     (folder / "triage.json").write_text(json.dumps(triage))
     report = write_report(folder, {}).read_text()
-    assert "The bisector of PyTorch: caused in Inductor by the lowering of sin (number 4 of lowerings).\n" in report
+    assert "Bisection of Inductor: the difference starts with the lowering of sin (number 4 of lowerings).\n" in report
     assert "Drawn options of Inductor: the difference needs the option use_dce=False.\n" in report
 
 

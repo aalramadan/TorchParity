@@ -161,7 +161,9 @@ def test_finding_page_names_the_cause_inside_inductor(page, runs):
     file.write_text(json.dumps({**json.loads(file.read_text()), "inductor_cause": named, "options_needed": []}))
     open_page(page, "#/finding/python-nightly/findings/python-cpu-16288")
     triage = page.locator("section.panel", has=page.get_by_role("heading", name="Triage"))
-    expect(triage).to_contain_text("caused in Inductor by the pass remove_noop_ops (number 3 of post_grad_passes).")
+    expect(triage).to_contain_text(
+        "Bisection of Inductor: the difference starts with the pass remove_noop_ops (number 3 of post_grad_passes)."
+    )
     expect(triage).to_contain_text(
         "Drawn options of Inductor: Inductor shows the difference without the drawn options too."
     )

@@ -69,13 +69,14 @@ def cause(
 def cause_text(result: dict) -> str:
     """Return the sentence part that names the cause of a finding inside Inductor, or why there is none."""
     if result.get("unsettled"):
-        return f"no cause inside Inductor found: {result['unsettled']}"
+        return f"no cause found inside Inductor: {result['unsettled']}"
     option = result.get("option")
     if result["number"] is None:
-        return f"in Inductor, the option {option} removes the difference"
+        return f"the option {option} removes the difference"
     what = PARTS.get(result["subsystem"], "pass")
-    text = f"caused in Inductor by the {what} {result['text']} (number {result['number']} of {result['subsystem']})"
-    return text + (f", and the option {option} removes the difference" if option else "")
+    number = f"number {result['number']} of {result['subsystem']}"
+    text = f"the difference starts with the {what} {result['text']} ({number})"
+    return text + (f", and the option {option} removes it" if option else "")
 
 
 class Bisection:
