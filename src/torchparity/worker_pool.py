@@ -4,7 +4,7 @@ import shutil
 import signal
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from multiprocessing import resource_tracker
@@ -19,7 +19,6 @@ from torchparity.worker import serve
 _context = multiprocessing.get_context("spawn")
 _starting = threading.Lock()
 DEADLINE_GRACE = 60.0
-LOOKAHEAD = 4
 # A worker that closed its connection may take this long to end, which gives the exit code of its crash.
 EXIT_SECONDS = 10.0
 
@@ -124,14 +123,18 @@ class _Worker:
 
 
 class WorkerPool:
-    """Long-lived worker processes that check programs, restarted after a crash, a timeout, or N jobs."""
+    """Long-lived worker processes that check programs, restarted after a crash, a timeout, or N jobs.
 
-    def __init__(self, size: int, folder: Path, timeout: float, recycle: int = 200):
+    The pool takes a number of jobs per worker ahead, among which a worker looks for one of its own device.
+    """
+
+    def __init__(self, size: int, folder: Path, timeout: float, recycle: int = 200, ahead: int = 1):
         os.environ.setdefault("PYTHONHASHSEED", "0")
         # A program may change the current folder of its worker.
         self.folder = folder.absolute()
         self.timeout = timeout
         self.recycle = recycle
+        self.ahead = ahead
         self.caches = 0
         self.pending: deque[dict] = deque()
         self.workers: list[_Worker] = []
@@ -149,13 +152,34 @@ class WorkerPool:
         self.caches += 1
         return self.folder / "inductor-cache" / str(self.caches)
 
-    def _next_job(self, worker: _Worker, jobs: Iterator[dict]) -> dict | None:
-        """Take a job for the device of a worker, or else any job, after which the worker switches devices."""
-        while len(self.pending) < LOOKAHEAD * len(self.workers):
+    def _take_ahead(self, jobs: Iterator[dict]) -> None:
+        while len(self.pending) < self.ahead * len(self.workers):
             job = next(jobs, None)
             if job is None:
                 break
             self.pending.append(job)
+
+    def _spread_devices(self) -> None:
+        """Give the workers the devices of the waiting jobs in proportion, with as few restarts as possible."""
+        waiting = sorted(_role(job) for job in self.pending)
+        count = min(len(self.workers), len(waiting))
+        wanted = Counter(waiting[(2 * i + 1) * len(waiting) // (2 * count)] for i in range(count))
+        others = []
+        for worker in self.workers:
+            if wanted[worker.role]:
+                wanted[worker.role] -= 1
+            else:
+                others.append(worker)
+        for worker, role in zip(others, wanted.elements(), strict=False):
+            self._switch(worker, role)
+
+    def _switch(self, worker: _Worker, role: str) -> None:
+        worker.stop()
+        worker.role = role
+        worker.start()
+
+    def _next_job(self, worker: _Worker) -> dict | None:
+        """Take a waiting job for the device of a worker, or else any job, for which the worker switches devices."""
         for job in self.pending:
             if _role(job) == worker.role:
                 self.pending.remove(job)
@@ -163,9 +187,7 @@ class WorkerPool:
         if not self.pending:
             return None
         job = self.pending.popleft()
-        worker.stop()
-        worker.role = _role(job)
-        worker.start()
+        self._switch(worker, _role(job))
         return job
 
     def run(self, jobs: Iterator[dict], on_result: Callable[[dict], None], until: float | None = None) -> None:
@@ -174,13 +196,16 @@ class WorkerPool:
         A check still running when the time runs out goes on until its result or its timeout, so a hang gets a record.
         """
         self.pending.clear()
+        self._take_ahead(jobs)
+        self._spread_devices()
         noted = False
         while True:
             raise_if_stopped()
             now = time.time()
             for worker in self.workers:
                 if worker.job is None and (until is None or now < until):
-                    job = self._next_job(worker, jobs)
+                    self._take_ahead(jobs)
+                    job = self._next_job(worker)
                     if job is None:
                         continue
                     worker.current.unlink(missing_ok=True)
@@ -287,9 +312,7 @@ class WorkerPool:
         """Replace the workers of the TPU, which serves one process at a time, so that another one can open it."""
         for worker in self.workers:
             if worker.role == "tpu":
-                worker.stop()
-                worker.role = "cpu"
-                worker.start()
+                self._switch(worker, "cpu")
 
     def close(self) -> None:
         """Stop every worker and remove the Inductor caches."""

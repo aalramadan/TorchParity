@@ -39,6 +39,8 @@ FAMILY_DEVICES = {"python": ("cpu",)}
 FAMILY_TIMEOUT = {"tensor": 600.0, "python": 120.0}
 FAMILY_RECYCLE = {"tensor": 150, "python": 1000}
 FINDING_FOLDERS = ("findings", "errors", "crashes")
+# A worker restarts for the other device only once none of the waiting jobs, this many per worker, needs its own.
+JOBS_AHEAD = 16
 ENVIRONMENT = "environment"
 
 
@@ -315,7 +317,8 @@ def _campaign(
                 flush=True,
             )
 
-    pool = WorkerPool(usable, out / "workers", timeout, FAMILY_RECYCLE.get(family, 200))
+    ahead = JOBS_AHEAD if len(devices) > 1 else 1
+    pool = WorkerPool(usable, out / "workers", timeout, FAMILY_RECYCLE.get(family, 200), ahead)
     taken: list[int] = []
     answered: set[int] = set()
 
