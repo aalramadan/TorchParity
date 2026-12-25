@@ -4,6 +4,7 @@ import pytest
 from test_gui_server import IREE, NIGHTLY, VALUE_FINDING
 
 from torchparity.cli import main
+from torchparity.gui.server import STATIC
 from torchparity.gui.static_export import STATIC_MARK, export_pages
 
 
@@ -29,6 +30,14 @@ def test_export_marks_its_page_as_static_and_copies_every_static_file(exported):
     out, _ = exported
     assert STATIC_MARK in (out / "index.html").read_text()
     assert {"app.js", "api.js", "style.css", "icon.svg", "finding.js"} <= {p.name for p in (out / "static").iterdir()}
+
+
+def test_exported_page_says_what_it_shows_and_links_to_the_project(exported):
+    out, _ = exported
+    page = (out / "index.html").read_text()
+    assert page.count('<footer class="about">') == 1
+    assert "Saved runs of" in page and 'href="https://github.com/aalramadan/TorchParity"' in page
+    assert "about" not in (STATIC / "index.html").read_text()
 
 
 def test_export_names_each_run_by_its_folder_name_in_place_of_its_absolute_path(exported):

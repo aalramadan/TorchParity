@@ -8,6 +8,11 @@ from torchparity.gui.run_catalog import RunCatalog
 from torchparity.gui.server import STATIC, STATIC_NAME, json_safe
 
 STATIC_MARK = '<meta name="torchparity-pages" content="static" />'
+ABOUT = """
+    <footer class="about">
+      Saved runs of <a href="https://github.com/aalramadan/TorchParity">TorchParity</a>, which finds the
+      PyTorch programs whose results change under <code>torch.compile</code>.
+    </footer>"""
 
 
 def export_pages(paths: list[Path], out: Path) -> int:
@@ -39,9 +44,8 @@ def export_pages(paths: list[Path], out: Path) -> int:
         if STATIC_NAME.fullmatch(source.name) and source.name != "index.html":
             shutil.copyfile(source, out / "static" / source.name)
     page = (STATIC / "index.html").read_text()
-    (out / "index.html").write_text(
-        page.replace('<meta charset="utf-8" />', f'<meta charset="utf-8" />\n    {STATIC_MARK}')
-    )
+    page = page.replace('<meta charset="utf-8" />', f'<meta charset="utf-8" />\n    {STATIC_MARK}')
+    (out / "index.html").write_text(page.replace("</main>", f"</main>\n{ABOUT}"))
     return len(answers)
 
 

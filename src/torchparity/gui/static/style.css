@@ -220,6 +220,14 @@ select {
   background: color-mix(in srgb, var(--critical) 10%, var(--surface));
 }
 
+.about {
+  max-width: 1680px;
+  margin: 0 auto;
+  padding: 0 16px 24px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 /* Pages */
 
 .page {
