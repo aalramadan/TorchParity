@@ -1,6 +1,6 @@
 import sys
 
-from torchparity.cli import main
+from torchparity.start import main
 
 if __name__ == "__main__":
     sys.exit(main())

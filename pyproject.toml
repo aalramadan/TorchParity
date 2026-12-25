@@ -55,7 +55,7 @@ Repository = "https://github.com/aalramadan/TorchParity"
 Issues = "https://github.com/aalramadan/TorchParity/issues"
 
 [project.scripts]
-torchparity = "torchparity.cli:main"
+torchparity = "torchparity.start:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
