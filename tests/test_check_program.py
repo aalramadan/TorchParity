@@ -6,6 +6,7 @@ import torchparity.check_program as checking
 from torchparity.check_program import _error_summary, check_program, run_program
 from torchparity.compile_configs import CONFIGS, Config, resolve_configs
 from torchparity.program_loader import Program
+from torchparity.tie_order import ReversedTies
 
 VIEWS = """
 import torch
@@ -940,6 +941,45 @@ def nine_backend(gm, example_inputs):
         return [first, torch.full_like(second, 9.0)]
 
     return run
+
+
+TIED_PICKS = """
+import torch
+
+def fn(x):
+    low = torch.relu(x)
+    values, places = torch.topk(low, 3, largest=False)
+    return values, places, torch.sort(low, stable=True).indices, x * 2
+
+def inputs(T):
+    return (T.tensor([-1.0, 2.0, -3.0, -4.0, -5.0, 6.0]),)
+"""
+
+
+def reversed_ties_backend(gm, example_inputs):
+    def run(*args):
+        with ReversedTies():
+            return gm(*args)
+
+    return run
+
+
+def test_the_order_of_equal_values_in_topk_is_no_finding():
+    verdict = check_program(Program(TIED_PICKS), "cpu", [Config("ties", backend=reversed_ties_backend)])
+    assert verdict.status == "ok", verdict.findings
+
+
+def test_a_wrong_value_beside_equal_values_in_topk_stays_a_finding():
+    def wrong_backend(gm, example_inputs):
+        def run(*args):
+            with ReversedTies():
+                values, places, stable, doubled = gm(*args)
+            return values, places, stable.flip(0), doubled + 1
+
+        return run
+
+    verdict = check_program(Program(TIED_PICKS), "cpu", [Config("wrong", backend=wrong_backend)])
+    assert _paths(verdict) == ["[0]['out'][2]", "[0]['out'][3]"]
 
 
 def test_a_program_that_returns_uninitialized_memory_is_nondeterministic():

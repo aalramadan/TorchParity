@@ -16,6 +16,7 @@ from torchparity.copied_outputs import without_lost_views
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
 from torchparity.tensor_inputs import NUDGED, TensorFactory, snapshot, tensor_device
+from torchparity.tie_order import ReversedTies, may_pick
 from torchparity.uncompiled_errors import lies_in_float64, without_uncompiled_errors
 from torchparity.value_paths import Leaf, flatten, normalize_repr
 
@@ -177,11 +178,13 @@ def run_program(
     casts: CastRecord | None = None,
     fill: bool = False,
     nudge: int | None = None,
+    reverse_ties: bool = False,
 ) -> Run:
     """Run a program once, eagerly, as the float64 reference with the casts of eager, or compiled.
 
     With fill, an eager run writes fixed values into the memory that the program leaves uninitialized.
     With a nudge, a seed, each float32 and float64 input moves by one step up or down.
+    With reverse_ties, an eager run gives the equal values of an unstable sort in reverse order.
     """
     start = time.perf_counter()
     if config is not None:
@@ -208,6 +211,8 @@ def run_program(
                 f = to_float64(target, replay)
             elif config is not None:
                 f = config.compile(target)
+            elif reverse_ties:
+                f = CallsInContext(target, ReversedTies)
             else:
                 f = CallsInContext(target, lambda: watch_eager(draws, record, fill))
             T = TensorFactory(device, reference=reference, nudge=nudge)
@@ -317,6 +322,7 @@ def check_program(
         return Verdict(status, device, findings, eager_error=eager.error, seconds=seconds, skipped=skipped)
     baselines: dict[bool, tuple[Run, list[Leaf] | None]] = {}
     on_cpu: dict[bool, list[Leaf] | None] = {}
+    tied: dict[bool, set[str]] = {}
     findings = []
     skipped = []
     compiled_parts = {}
@@ -376,6 +382,13 @@ def check_program(
             mismatches = without_uncompiled_errors(mismatches, compiled.leaves, on_cpu[config.inference], moved)
         if config.returns_copies:
             mismatches = without_lost_views(mismatches, plain.leaves, compiled.leaves)
+        if mismatches and may_pick(program.source):
+            if config.inference not in tied:
+                stage("uncompiled")
+                again = run_program(program, tensors, seed=seed, inference=config.inference, reverse_ties=True)
+                other = compare_runs(plain.leaves, again.leaves, None) if again.leaves is not None else []
+                tied[config.inference] = {m.path for m in other}
+            mismatches = [m for m in mismatches if m.path not in tied[config.inference]]
         if mismatches:
             severity = "gross" if any(m.severity == "gross" for m in mismatches) else "precision"
             findings.append(
