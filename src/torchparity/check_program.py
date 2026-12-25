@@ -16,6 +16,7 @@ from torchparity.copied_outputs import without_lost_views
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
 from torchparity.tensor_inputs import NUDGED, TensorFactory, snapshot, tensor_device
+from torchparity.uncompiled_errors import lies_in_float64, without_uncompiled_errors
 from torchparity.value_paths import Leaf, flatten, normalize_repr
 
 DIVERGED = "Float64RunDiverged"
@@ -315,6 +316,7 @@ def check_program(
         seconds = time.perf_counter() - start
         return Verdict(status, device, findings, eager_error=eager.error, seconds=seconds, skipped=skipped)
     baselines: dict[bool, tuple[Run, list[Leaf] | None]] = {}
+    on_cpu: dict[bool, list[Leaf] | None] = {}
     findings = []
     skipped = []
     compiled_parts = {}
@@ -367,6 +369,11 @@ def check_program(
                 mismatches = [m for m in left if m.path in paths]
         if device == "tpu":
             mismatches = [m for m in mismatches if not explained_by_tpu(m)]
+        if device == "cuda" and any(lies_in_float64(m) for m in mismatches):
+            if config.inference not in on_cpu:
+                stage("float64")
+                on_cpu[config.inference] = _reference(program, "cpu", seed, plain, config.inference)
+            mismatches = without_uncompiled_errors(mismatches, compiled.leaves, on_cpu[config.inference], moved)
         if config.returns_copies:
             mismatches = without_lost_views(mismatches, plain.leaves, compiled.leaves)
         if mismatches:
