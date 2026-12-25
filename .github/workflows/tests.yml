@@ -28,7 +28,8 @@ jobs:
       - name: Install
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -e ".[${{ matrix.extras }}]" pytest ruff tqdm
+          pip install -e ".[${{ matrix.extras }}]" playwright pytest ruff tqdm
+          python -m playwright install --with-deps chromium-headless-shell
       - name: Lint
         run: ruff check src tests && ruff format --check src tests
       - name: Test
