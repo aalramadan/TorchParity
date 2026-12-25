@@ -194,7 +194,7 @@ def run_program(
         torch.set_float32_matmul_precision("highest")
     try:
         module = load_module(program, device)
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         return Run(None, _error_summary(exc), type(exc).__name__, time.perf_counter() - start)
     draws = RandomDraws(device)
     record = CastRecord()
@@ -225,7 +225,7 @@ def run_program(
         compiled = _compiled_parts() if config is not None else None
         seconds = time.perf_counter() - start
         return Run(leaves, seconds=seconds, random_draws=draws.seen, casts=record, compiled=compiled)
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         seconds, failed_at = time.perf_counter() - start, _gradients_missed(exc)
         raised = _raised(exc)
         return Run(None, _error_summary(exc), type(exc).__name__, seconds, exception=raised, failed_at=failed_at)

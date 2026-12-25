@@ -703,6 +703,26 @@ def test_another_exception_of_the_compiled_run_is_flagged():
     assert mismatch["count"] is None and mismatch["allowed"] is None
 
 
+EXITS = """
+import sys
+
+def fn(x):
+    y = x + 1
+    if y.sum() < 100:
+        sys.exit(3)
+    return y
+
+def inputs(T):
+    return (T.randn(3),)
+"""
+
+
+def test_a_program_that_calls_sys_exit_is_invalid_and_leaves_the_process_alive():
+    verdict = check_program(Program(EXITS), "cpu", resolve_configs(["eager"], "cpu"))
+    assert verdict.status == "invalid"
+    assert "SystemExit: 3" in verdict.eager_error
+
+
 EAGER_ONLY_RAISE = """
 import torch
 

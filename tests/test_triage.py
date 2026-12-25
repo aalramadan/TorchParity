@@ -1,7 +1,5 @@
 import json
-import tempfile
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 import torch
@@ -58,11 +56,11 @@ def test_triage_names_only_the_backends_that_show_the_target_kind(monkeypatch):
     assert report["backends"] == {"detaches": False, "sin_wrong": True}
 
 
-def test_triage_localizes_a_compile_error_and_judges_the_job_of_the_other_device(monkeypatch):
+def test_triage_localizes_a_compile_error_and_judges_the_job_of_the_other_device(monkeypatch, tmp_path):
     use_backend(monkeypatch, "refuses")
     monkeypatch.setattr(triage_module, "LOCALIZATION", ("eager", "refuses"))
     job = {"id": 0, "source": GRADIENT_SIN, "device": "cpu", "configs": ["refuses"]}
-    target = primary_target(run_job(job, Path(tempfile.mkdtemp()) / "current.py")["verdict"])
+    target = primary_target(run_job(job, tmp_path / "current.py")["verdict"])
     assert target is not None and target.kind.startswith("error:")
     pool = InlinePool()
     report = triage(GRADIENT_SIN, target, pool)
