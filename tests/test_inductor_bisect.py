@@ -1,9 +1,12 @@
+from dataclasses import asdict
+
 import pytest
 from test_reduce import mismatch_target
 
 from torchparity import inductor_bisect
+from torchparity.check_program import Verdict
 from torchparity.compile_configs import CONFIGS
-from torchparity.inductor_bisect import bisect_backend, bisect_in_child, cause, cause_text
+from torchparity.inductor_bisect import Bisection, bisect_backend, bisect_in_child, bisect_item, cause, cause_text
 
 INPUTS = """
 def inputs(T):
@@ -107,6 +110,27 @@ def test_bisection_that_names_no_cause_says_why(source, reason):
 
 def test_bisection_beyond_its_time_limit_is_reported_as_such():
     assert bisected(NEVER_WRONG, timeout=0.5) == cause(unsettled="the bisection did not end within 0.5 s")
+
+
+def bisect_item_of(source: str) -> dict:
+    target = asdict(mismatch_target("inductor"))
+    item = {"source": source, "device": "cpu", "config": "inductor", "backend": "inductor", "target": target}
+    return bisect_item(item)
+
+
+def test_a_nondeterministic_program_is_reported_as_such(monkeypatch):
+    monkeypatch.setattr(Bisection, "gone_with", lambda self: self.gone())
+    monkeypatch.setattr(inductor_bisect, "check_program", lambda *args, **kwargs: Verdict("nondeterministic", "cpu"))
+    assert bisect_item_of(NEVER_WRONG) == cause(unsettled=inductor_bisect.NONDETERMINISTIC)
+
+
+def test_a_named_part_that_the_difference_does_not_follow_is_no_cause(monkeypatch):
+    found = inductor_bisect.BisectionResult("inductor", "lowerings", 2, "sin")
+    monkeypatch.setattr(Bisection, "search", lambda self: found)
+    monkeypatch.setattr(Bisection, "gone_with", lambda self, subsystem="", last=0: False)
+    assert bisect_item_of(NEVER_WRONG) == cause(unsettled=inductor_bisect.UNSTABLE)
+    monkeypatch.setattr(Bisection, "gone_with", lambda self, subsystem="", last=0: bool(subsystem) and last < 2)
+    assert bisect_item_of(NEVER_WRONG) == cause("lowerings", 2, "sin")
 
 
 def test_a_crash_is_not_bisected(monkeypatch):
