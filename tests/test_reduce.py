@@ -207,6 +207,13 @@ def test_error_key_is_the_same_for_errors_that_differ_only_in_an_object_address(
     assert error_key(first) == error_key(first.replace("0x7cc4a8b2bd80", "0x7f3e01dd9a40"))
 
 
+def test_error_key_is_the_same_for_two_kernel_files_that_inductor_names_by_a_hash():
+    error = "RuntimeError: expected int arg (at {}.py:73)"
+    first = error.format("cqog4qjuuhlevlkqphoctivinbajmu764s543c67ngvvx7yh7aw7")
+    again = error.format("c72q2vyfzw6bbyfcfmhcbb7oieo4b4hrte634g76ddmhh4zzwsyj")
+    assert error_key(first) == error_key(again)
+
+
 def test_error_key_keeps_the_file_of_the_error_location():
     first = "BackendCompilerFailed: backend='inductor' raised: (at graph.py:1113)"
     assert error_key(first) == error_key(first.replace("1113", "1200"))

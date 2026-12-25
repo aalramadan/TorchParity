@@ -45,9 +45,14 @@ class Target:
     clean: tuple[str, ...] = ()
 
 
+# Inductor names each file of kernels it writes by a hash of its code, which differs in every process.
+KERNEL_FILE = re.compile(r"\bc[a-z2-7]{51}\.py")
+
+
 def error_key(message: str) -> str:
     """Return the part of a compile error that identifies it across programs."""
     text = re.sub(r"\(at ([^):]*)(:\d+)?\)", r"(at \1)", normalize_repr(message))
+    text = KERNEL_FILE.sub("kernels.py", text)
     return re.sub(r"\d+", "N", text).strip()[:120]
 
 
