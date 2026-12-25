@@ -157,6 +157,7 @@ UNARY_INPLACE = (
     "exp",
     "reciprocal",
 )
+# In these templates, y stands for a tensor or a number, and b and c stand for tensors.
 BINARY = (
     "{x} + {y}",
     "{x} - {y}",
@@ -169,31 +170,31 @@ BINARY = (
     "torch.floor_divide({x}, {y})",
     "torch.remainder({x}, {y})",
     "torch.fmod({x}, {y})",
-    "torch.atan2({x}, {y})",
-    "torch.hypot({x}, {y})",
-    "torch.maximum({x}, {y})",
-    "torch.minimum({x}, {y})",
-    "torch.fmax({x}, {y})",
-    "torch.fmin({x}, {y})",
+    "torch.atan2({x}, {b})",
+    "torch.hypot({x}, {b})",
+    "torch.maximum({x}, {b})",
+    "torch.minimum({x}, {b})",
+    "torch.fmax({x}, {b})",
+    "torch.fmin({x}, {b})",
     "torch.copysign({x}, {y})",
-    "torch.nextafter({x}, {y})",
+    "torch.nextafter({x}, {b})",
     "torch.xlogy({x}, {y})",
-    "torch.logaddexp({x}, {y})",
-    "torch.logaddexp2({x}, {y})",
-    "torch.lerp({x}, {y}, {weight})",
+    "torch.logaddexp({x}, {b})",
+    "torch.logaddexp2({x}, {b})",
+    "torch.lerp({x}, {b}, {weight})",
     "torch.where({x} > {y}, {x}, {y})",
-    "torch.heaviside({x}, {y})",
+    "torch.heaviside({x}, {b})",
     "{x} > {y}",
     "{x} <= {y}",
     "{x} == {y}",
-    "torch.isclose({x}, {y})",
+    "torch.isclose({x}, {b})",
     "torch.pow({x}.abs(), {y})",
     "torch.float_power({x}, 2)",
     "torch.mul({x}, {y}).sum(-1, keepdim=True)",
-    "torch.addcmul({x}, {y}, {z}, value={value})",
-    "torch.addcdiv({x}, {y}, {z}.abs() + 1, value={value})",
-    "torch.clamp({x}, min={y}, max={z})",
-    "torch.lerp({x}, {y}, {z}.sigmoid())",
+    "torch.addcmul({x}, {b}, {c}, value={value})",
+    "torch.addcdiv({x}, {b}, {c}.abs() + 1, value={value})",
+    "torch.clamp({x}, min={b}, max={c})",
+    "torch.lerp({x}, {b}, {c}.sigmoid())",
 )
 REDUCE = (
     "{x}.sum({d}, keepdim={keep})",
@@ -534,6 +535,23 @@ class TensorProgramBuilder:
             target = target[1:]
         return self.add_input(tuple(target))
 
+    def tensor_operand(self, x: str) -> str:
+        """Return a tensor that broadcasts with x, for a function that takes no scalar there."""
+        operand = self.operand(x)
+        if operand in self.input_names or isinstance(self.env.get(operand), torch.Tensor):
+            return operand
+        return x if x in self.value_shaped() else self.add_input(tuple(self.env[x].shape))
+
+    def operands(self, template: str, x: str) -> dict[str, str]:
+        """Return the operands of a template that broadcast with x: y a tensor or a number, b and c tensors, a mask."""
+        makers = {
+            "y": lambda: self.operand(x),
+            "b": lambda: self.tensor_operand(x),
+            "c": lambda: self.tensor_operand(x),
+            "mask": lambda: self.add_input(tuple(self.env[x].shape), torch.bool, kind="mask"),
+        }
+        return {name: make() for name, make in makers.items() if f"{{{name}}}" in template}
+
     def fill(self, template: str, **given) -> str:
         """Fill the placeholders of a template with random choices."""
         r = self.rng
@@ -614,9 +632,7 @@ class TensorProgramBuilder:
         if x is None:
             return None
         template = self.rng.choice(BINARY)
-        y = self.operand(x)
-        z = self.operand(x) if "{z}" in template else None
-        return self.assign(self.fill(template, x=x, y=y, z=z))
+        return self.assign(self.fill(template, x=x, **self.operands(template, x)))
 
     def t_reduce(self):
         """Reduce, sort, scan, or normalize a tensor along one or two dimensions."""
@@ -734,21 +750,20 @@ class TensorProgramBuilder:
         if t is None:
             return None
         r = self.rng
-        y = self.operand(t)
         options = [
-            f"{t}.add_({y}, alpha={r.choice((1, 2, -0.5))})",
-            f"{t}.sub_({y})",
-            f"{t}.mul_({y})",
+            f"{t}.add_({{y}}, alpha={r.choice((1, 2, -0.5))})",
+            f"{t}.sub_({{y}})",
+            f"{t}.mul_({{y}})",
             f"{t}.div_({r.choice(('2', '-4', '0.5'))})",
             f"{t}.{r.choice(UNARY_INPLACE)}_()",
             f"{t}.clamp_({r.choice((-1, -0.5))}, {r.choice((0.5, 1))})",
             f"{t}.clamp_(min={r.choice((-1, 0))})",
-            f"{t}.copy_({y})",
+            f"{t}.copy_({{b}})",
             f"{t}.fill_({self.scalar()})",
             f"{t}.mul_({self.scalar()}).add_({self.scalar()})",
-            f"{t}.addcmul_({y}, {self.operand(t)}, value={r.choice((0.5, 2, -1))})",
-            f"{t}.addcdiv_({y}, {self.operand(t)}.abs() + 1, value={r.choice((0.5, 2, -1))})",
-            f"{t}.lerp_({y}, {r.choice((0.25, 0.75))})",
+            f"{t}.addcmul_({{b}}, {{c}}, value={r.choice((0.5, 2, -1))})",
+            f"{t}.addcdiv_({{b}}, {{c}}.abs() + 1, value={r.choice((0.5, 2, -1))})",
+            f"{t}.lerp_({{b}}, {r.choice((0.25, 0.75))})",
             f"{t}.pow_(2)",
             f"F.relu({t}, inplace=True)",
             f"F.dropout({t}, p=0.0, training=True, inplace=True)",
@@ -756,7 +771,7 @@ class TensorProgramBuilder:
             f"F.hardtanh_({t}, -0.5, 0.5)",
             f"torch.sigmoid_({t})",
             f"{t}.masked_fill_({t} > 0, {self.scalar()})",
-            f"{t}.masked_fill_({self.add_input(tuple(self.env[t].shape), torch.bool, kind='mask')}, {self.scalar()})",
+            f"{t}.masked_fill_({{mask}}, {self.scalar()})",
         ]
         n = self.env[t].dim()
         if n >= 2:
@@ -768,7 +783,8 @@ class TensorProgramBuilder:
             options.append(f"{t}.squeeze_()")
             if self.env[t].numel() and _storage_holds_numel(self.env[t]):
                 options.append(f"{t}.resize_({self.factor(self.env[t].numel())})")
-        return r.choice(options)
+        template = r.choice(options)
+        return template.format(**self.operands(template, t))
 
     def t_setitem(self):
         """Write into a slice, an index, or a mask of a tensor."""
@@ -960,13 +976,12 @@ class TensorProgramBuilder:
         r = self.rng
         shape = tuple(self.env[t].shape)
         x = self.pick(lambda v: _floating(v) and tuple(v.shape) == shape) or t
-        y = self.operand(x)
         options = [
-            f"torch.add({x}, {y}, out={t})",
-            f"torch.mul({x}, {y}, out={t})",
+            f"torch.add({x}, {{y}}, out={t})",
+            f"torch.mul({x}, {{y}}, out={t})",
             f"torch.sin({x}, out={t})",
             f"torch.clamp({x}, -0.5, 0.5, out={t})",
-            f"torch.where({x} > 0, {x}, {y}, out={t})",
+            f"torch.where({x} > 0, {x}, {{b}}, out={t})",
             f"torch.exp({x}, out={t})",
             f"torch.neg({x}, out={t})",
         ]
@@ -974,7 +989,8 @@ class TensorProgramBuilder:
             bigger = self.add_input((2,) + shape)
             options.append(f"torch.sum({bigger}, 0, out={t})")
             options.append(f"torch.amax({bigger}, 0, out={t})")
-        return r.choice(options)
+        template = r.choice(options)
+        return template.format(**self.operands(template, x))
 
     def t_nn(self):
         """Apply a loss, an attention, a pooling, an interpolation, or a convolution."""
@@ -1407,11 +1423,13 @@ class TensorProgramBuilder:
                         break
                 self.restore(checkpoint)
         body = [n for n in self.env if n.startswith("v")]
-        chosen = body[-1:] + self.rng.sample(body[:-1], max(0, min(len(body) - 1, self.rng.randint(0, 2))))
+        chosen = unread_values(self.lines)
+        read = [n for n in body if n not in chosen]
+        chosen += self.rng.sample(read, min(len(read), self.rng.randint(0, 2)))
         if not chosen:
-            chosen = [self.input_names[0]]
-        ret = f"return {', '.join(chosen)}" + ("," if len(chosen) == 1 else "")
-        self.prune_inputs(ret)
+            chosen = body[-1:] or self.input_names[:1]
+        self.prune_inputs(_return_statement(chosen))
+        ret = self.differentiable_return(chosen) if self.grad else _return_statement(chosen)
         if self.parts is not None:
             return self.module_program(ret)
         if self.grad and not self.backward_works(ret):
@@ -1422,6 +1440,15 @@ class TensorProgramBuilder:
             self.variant = self.resized_inputs(ret)
         source = self.source(self.lines, ret, final=True)
         return Program(source, f"tensor-{self.seed}", {"configs": self.configs(), "family": "tensor"})
+
+    def differentiable_return(self, names: list[str]) -> str:
+        """Return the return statement of fn, which detaches a value whose backward fails, as after a write in place."""
+        ret = _return_statement(names)
+        if self.backward_works(ret):
+            return ret
+        failing = [n for n in names if not self.backward_works(_return_statement([n]))]
+        detached = _return_statement([f"{n}.detach()" if n in failing else n for n in names])
+        return detached if len(failing) < len(names) and self.backward_works(detached) else ret
 
     def module_program(self, ret: str) -> Program:
         """Return the module program with changes of the module between calls, falling back to fewer features."""
@@ -1508,6 +1535,22 @@ class TensorProgramBuilder:
         if (self.parts is not None or not self.grad) and r.random() < (0.25 if self.parts is not None else 0.05):
             names.append("inductor-freezing")
         return names
+
+
+def _return_statement(values: list[str]) -> str:
+    return f"return {', '.join(values)}" + ("," if len(values) == 1 else "")
+
+
+def unread_values(lines: list[str]) -> list[str]:
+    """Return the body variables whose last value no later statement reads, which only a return shows."""
+    unread: list[str] = []
+    for line in lines:
+        # A statement that assigns nothing changes the tensor of its out argument or else the one that it names first.
+        changed = re.findall(r"^\s*(v\d+) = ", line, re.M)
+        changed = changed or re.findall(r"\bout=(\w+)\)$", line) or re.findall(r"\b[av]\d+\b", line)[:1]
+        named = set(re.findall(r"\bv\d+\b", line))
+        unread = [n for n in unread if n not in named] + [n for n in dict.fromkeys(changed) if n[0] == "v"]
+    return unread
 
 
 def _floating(t: torch.Tensor) -> bool:

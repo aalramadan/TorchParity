@@ -270,7 +270,7 @@ INT_EXPR = (
     "(lambda v, k=$a: v + k)($b)",
     "hash(($a, $b)) == hash(($a, $b))",
     "len(MyList($seq))",
-    "$pair.left + $pair.right",
+    "$intpair.left + $intpair.right",
     "len($bytes)",
     "$flag + $flag",
     "next($iter, -1)",
@@ -801,6 +801,8 @@ def _value_kinds(value) -> set[str]:
         kinds |= {"bytes", "hashable"}
     elif isinstance(value, tuple) and hasattr(value, "_fields"):
         kinds |= {"pair", "tup", "seq", "hashable"}
+        if all(type(v) is int for v in value):
+            kinds.add("intpair")
     elif isinstance(value, list):
         kinds |= {"list", "seq"}
         if value and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
@@ -861,7 +863,7 @@ class PythonProgramBuilder:
             "ratio": r.choice((-7.5, 0.1, 1e308, -0.0, 2.5)),
             "box": SourceValue(f"Box({r.randint(-2, 5)})", "box"),
             "point": SourceValue(f"Point({r.randint(-3, 3)}, {r.randint(-3, 3)})", "point"),
-            "couple": SourceValue(f"Pair({r.randint(0, 3)}, {r.choice(('p', 'q'))!r})", "pair"),
+            "couple": SourceValue(f"Pair({r.randint(0, 3)}, {r.choice(('p', 'q', -2, 4))!r})", "pair"),
             "stream": SourceValue(f"iter({[r.randint(0, 9) for _ in range(r.randint(0, 4))]})", "iter"),
             "epochs": SourceValue(f"Epochs({r.randint(0, 2)})", "epochs"),
         }
@@ -1037,11 +1039,10 @@ class PythonProgramBuilder:
         return Program(source, f"python-{self.seed}", {"configs": configs, "family": "python", "devices": ["cpu"]})
 
     def returned(self) -> str:
-        """Return the return statement of fn: x and up to five values of the body."""
+        """Return the return statement of fn: x and every value of the body that a snapshot can hold."""
         names = [n for n, v in self.env.items() if n.startswith("n") and _returnable(v)]
-        chosen = names[-3:] + self.rng.sample(names[:-3], min(len(names[:-3]), 2))
         # Dynamo compiles nothing without a tensor operation, therefore the function returns x + 1.
-        return f"return x + 1, ({', '.join(chosen)}{',' if len(chosen) == 1 else ''})"
+        return f"return x + 1, ({', '.join(names)}{',' if len(names) == 1 else ''})"
 
     def state_changes(self) -> list[str]:
         """Pick the changes of Python state that the scenario applies between calls."""

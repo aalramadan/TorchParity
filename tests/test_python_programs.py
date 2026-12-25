@@ -1,4 +1,5 @@
 import random
+import re
 
 import pytest
 
@@ -49,6 +50,26 @@ def test_two_int_placeholders_pick_two_ints():
     builder = PythonProgramBuilder(0)
     builder.env = {"count_": 3, "n0": 5}
     assert builder.fill("$a + $b") in ("count_ + n0", "n0 + count_")
+
+
+def test_the_fields_of_a_pair_are_added_only_where_both_are_ints():
+    namespace = helpers()
+    builder = PythonProgramBuilder(0)
+    template = next(t for t in python_programs.INT_EXPR if ".left + " in t)
+    builder.env = {"couple_": namespace["Pair"](1, "p")}
+    assert builder.fill(template) is None
+    builder.env["n0"] = namespace["Pair"](1, 2)
+    assert builder.fill(template) == "n0.left + n0.right"
+
+
+def test_programs_return_every_value_that_can_be_returned():
+    missed = []
+    for seed in range(100):
+        builder = PythonProgramBuilder(seed)
+        returned = builder.build().source.split("    return x + 1, (")[1].split("\n")[0]
+        names = [name for name, value in builder.env.items() if name.startswith("n") and _returnable(value)]
+        missed += [(seed, name) for name in names if not re.search(rf"\b{name}\b", returned)]
+    assert missed == []
 
 
 def test_an_empty_set_has_only_the_set_kind():

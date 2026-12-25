@@ -9,7 +9,7 @@ from torchparity.check_program import check_program, run_program
 from torchparity.compile_configs import resolve_configs
 from torchparity.generators import generate
 from torchparity.generators.tensor_modules import ModuleParts, module_statement
-from torchparity.generators.tensor_programs import BINARY, REDUCE, UNARY, TensorProgramBuilder
+from torchparity.generators.tensor_programs import BINARY, REDUCE, UNARY, TensorProgramBuilder, unread_values
 from torchparity.preflight import UNAVAILABLE_VARIABLE
 from torchparity.program_loader import Program
 
@@ -39,7 +39,11 @@ def test_every_unary_template_runs_on_a_matrix():
 
 
 def test_every_binary_template_runs_on_matrices():
-    assert failures(BINARY, x=torch.randn(3, 4), y=torch.randn(3, 4), z=torch.randn(3, 4)) == []
+    assert failures(BINARY, **{name: torch.randn(3, 4) for name in "xybc"}) == []
+
+
+def test_every_binary_template_that_takes_a_number_runs_with_one():
+    assert failures(tuple(t for t in BINARY if "{b}" not in t), x=torch.randn(3, 4), y=torch.tensor(2.5).item()) == []
 
 
 def test_every_reduce_template_runs_on_a_matrix():
@@ -67,22 +71,47 @@ def test_as_strided_views_start_inside_their_tensor():
     assert all(view.storage_offset() >= x.storage_offset() for view in views)
 
 
+def test_statements_that_need_a_tensor_operand_never_get_a_scalar():
+    needs_tensor = re.compile(r"\.(addcmul_|addcdiv_|lerp_|copy_)\(|torch\.where\(.*out=")
+    failed, tried = [], set()
+    for seed in range(600):
+        builder = TensorProgramBuilder(seed, "cpu")
+        builder.dtype, builder.calls, builder.profile, builder.grad = torch.float32, 1, None, False
+        builder.input_lines, builder.input_names = ["a0 = T.randn(3, 4)"], ["a0"]
+        builder.input_counter, builder.counter = 1, 1
+        builder.lines = ["v0 = a0.sum().item()"]
+        builder.env = builder.execute(builder.lines) or {}
+        line = builder.t_inplace() if seed % 2 else builder.t_out()
+        match = needs_tensor.search(line or "")
+        if line and match:
+            tried.add(match.group(1) or "where")
+            if builder.execute(builder.lines + [line]) is None:
+                failed.append((line, builder.last_error))
+    assert failed == []
+    assert tried == {"addcmul_", "addcdiv_", "lerp_", "copy_", "where"}
+
+
 def test_random_programs_use_float32_or_float64():
     builders = [TensorProgramBuilder(seed, "cpu") for seed in range(2000)]
     dtypes = {builder.dtype for builder in builders if builder.random_ops}
     assert dtypes and dtypes <= {torch.float32, torch.float64}
 
 
-def test_programs_whose_backward_fails_have_no_input_that_requires_grad():
-    fallbacks = []
-    for seed in range(300):
-        if not TensorProgramBuilder(seed, "cpu").grad:
-            continue
+def test_programs_whose_backward_fails_have_no_input_that_requires_grad(monkeypatch):
+    monkeypatch.setattr(TensorProgramBuilder, "backward_works", lambda builder, ret: False)
+    seeds = [s for s in range(60) if (b := TensorProgramBuilder(s, "cpu")).grad and b.parts is None]
+    assert seeds
+    for seed in seeds:
         source = generate("tensor", seed, "cpu").source
-        if "GRAD = False" in source:
-            fallbacks.append(seed)
-            assert "requires_grad=True" not in source, seed
-    assert fallbacks
+        assert "GRAD = False" in source and "requires_grad=True" not in source, seed
+
+
+def test_a_value_whose_backward_fails_is_returned_without_its_gradient():
+    builder = matrix_builder(0, grad=True)
+    builder.lines = ["v0 = a0 * 2", "v1 = v0.exp()", "v2 = v1 * v1", "v1.add_(1)", "v3 = v0 * 3"]
+    assert builder.differentiable_return(["v2", "v3"]) == "return v2.detach(), v3"
+    assert builder.differentiable_return(["v3"]) == "return v3,"
+    assert builder.differentiable_return(["v2"]) == "return v2,"
 
 
 def test_pruning_keeps_the_values_of_the_kept_inputs():
@@ -96,6 +125,32 @@ def test_pruning_keeps_the_values_of_the_kept_inputs():
     assert before is not None and after is not None
     assert builder.input_names == ["a0", "a2"]
     assert torch.equal(after["a2"], before["a2"])
+
+
+@pytest.mark.parametrize(
+    ("lines", "unread"),
+    [
+        (["v0 = a0 + 1", "v1 = v0 * 2", "v2 = a0 * 3"], ["v1", "v2"]),
+        (["v0 = a0 + 1", "v1 = v0 * 2", "v0.add_(v1)"], ["v0"]),
+        (["v0 = a0 + 1", "v1 = v0 * 2", "torch.add(v1, 2, out=v0)"], ["v0"]),
+        (["v0 = a0 + 1", "v1 = a0 * 2", "v0[a1] = v1"], ["v0"]),
+        (["v0 = a0 + 1", "with torch.no_grad():\n    v0.mul_(2)\nv1 = v0 + 1"], ["v1"]),
+        (["v0 = a0 + 1", "if v0.sum() > 0:\n    v1 = v0\nelse:\n    v1 = a0"], ["v1"]),
+        (["v0 = a0 + 1", "a0.add_(v0)"], []),
+    ],
+)
+def test_unread_values_are_those_whose_last_value_no_later_statement_reads(lines, unread):
+    assert unread_values(lines) == unread
+
+
+def test_programs_return_every_value_that_no_later_statement_reads():
+    missed = []
+    for seed in range(200):
+        builder = TensorProgramBuilder(seed, "cpu")
+        source = builder.build().source
+        returned = re.findall(r"^    return (.*)$", source.split("def fn(")[1], re.M)[0]
+        missed += [(seed, name) for name in unread_values(builder.lines) if not re.search(rf"\b{name}\b", returned)]
+    assert missed == []
 
 
 def test_a_body_that_fails_on_a_later_call_is_rejected():
