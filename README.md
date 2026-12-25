@@ -19,7 +19,22 @@ TorchParity searches for such bugs automatically in four steps.
 
 Floating-point numbers need extra care. PyTorch tensors hold float32 values by default, with about seven decimal digits. Each addition rounds its result. Therefore, a compiler that adds the same numbers in another order can change the last digits of a result without any bug. TorchParity also runs each program in float64, which keeps about 16 decimal digits, and treats this run as the correct result. A compiled number counts as a bug only when its error against float64 is clearly larger than the errors of the uncompiled run. For example, take a tensor of float32 values near 1 whose uncompiled errors are about 0.000001. A compiled value then counts as a bug once its error exceeds about 0.000011. A program on a GPU may also return float64 values, for which a second run on the GPU would repeat any error of the first. Therefore, the correct result for these values comes from a float64 run on the CPU.
 
+A sort may also return equal values in any order, unless the program asks for a stable sort. Therefore, TorchParity repeats the uncompiled run of such a program with the opposite order and ignores each result that changes with this order.
+
 One bug that TorchParity found in its random programs shows the problem. `format(10, "b")` returns the binary digits `'1010'` in plain Python. Inside a function under `torch.compile` on PyTorch 2.16.0, the same call returns `'10'`. This bug comes from Dynamo, the stage that captures Python code. The section Bugs Reported to PyTorch lists it with 11 others.
+
+## 🌐 Live Demo
+
+Browse the saved results of two searches in your browser, with no install.
+
+### 👉 [aalramadan.github.io/TorchParity](https://aalramadan.github.io/TorchParity/)
+
+The two searches ran on the CPU of a laptop with PyTorch 2.16.0. Each group of the demo opens the program that TorchParity generated, the short program that shrinking kept, the values that differ, and the stage of `torch.compile` that shows the difference first. The findings `python-cpu-22217` and `tensor-cpu-720171` also come with the draft of a bug report.
+
+| Search | Length | Programs | Groups |
+|---|---|---|---|
+| `python-programs` | 3 minutes | 3,292 programs of plain Python code | 8 groups, of which three show bugs that TorchParity found before |
+| `tensor-programs` | 6 minutes | 201 programs of tensor operations and their gradients | 12 groups, of which one shows a bug that TorchParity found before |
 
 ## ✨ Highlights
 
@@ -29,7 +44,7 @@ One bug that TorchParity found in its random programs shows the problem. `format
 | ⚖️ Float64 Reference | A float64 run that separates real bugs from normal rounding differences |
 | 🔍 Comparison | Return values, gradients, module state, exceptions, shared memory between tensors, and Python values |
 | ✂️ Shrinking | Each bug shrunk to a short standalone script |
-| 🧭 Triage | The stage of `torch.compile` behind each group of bugs, rerun on other PyTorch versions |
+| 🧭 Triage | The stage of `torch.compile` behind each group of bugs and, for Inductor, the pass or the lowering that starts the difference |
 | 📝 Reports | A draft of the bug report for each group, with the script, its output, and the versions |
 | 🖥️ Browser Interface | The runs, the groups, and each finding with its values beside its program |
 | 🔌 Other Compilers | OpenVINO, ONNX Runtime, TVM, IREE, and Halide behind `torch.compile`, checked in the same way as Inductor |
@@ -151,6 +166,7 @@ A configuration is one way to call `torch.compile`. Without `--configs`, `check`
 | `aot_eager` | Dynamo and the graphs that it captures for training, without Inductor | none |
 | `export` | Each graph as a program of `torch.export`, lowered to the core ATen operators | none |
 | `aotinductor` | Each graph compiled ahead of time with AOTInductor, as for a deployed model | none |
+| `inductor-options` | Inductor with a few of its options drawn at random for each program, such as another loop order | none |
 | `inductor-halide` | Inductor with kernels of Halide in place of C++ and Triton | `halide` |
 | `openvino` | OpenVINO | `openvino` |
 | `onnxruntime` | ONNX Runtime | `onnxruntime` |
@@ -163,6 +179,23 @@ A configuration is one way to call `torch.compile`. Without `--configs`, `check`
 `run` and `fuzz` check random programs under a configuration in the same way, for example with `torchparity run --configs openvino --out runs/openvino --minutes 10`. On the GPU, AOTInductor also needs `CUDA_HOME` and the driver library `libcuda.so` on the path of the linker. `torchparity check --help` lists further options of Inductor.
 
 A program may return a view, such as `x[0]`, which refers to the memory of another tensor. PyTorch keeps this link under `torch.compile`, while OpenVINO and IREE return a copy in new memory. Therefore, TorchParity accepts a copy in place of a view for these two configurations. It still reports a compiled result that shares memory although the program returns a copy, such as `x.clone()`.
+
+The options that `inductor-options` draws only control optimizations, such as the fusion of kernels or the order of loops. Therefore, none of them may change a result. Each program gets its own options from its seed. The name of the configuration then lists them, such as `inductor-options:pick_loop_orders=False`.
+
+### 🧭 Find the Cause
+
+`triage` narrows down the cause of each group. It runs the first finding of the group again under each stage of `torch.compile`. The first stage that shows the difference likely contains the bug.
+
+```bash
+torchparity triage runs/python
+```
+
+```
+triaging group 4 of 8, findings/python-cpu-22217 (Inductor value)
+  repeats 3 of 3, first shown by Inductor; the difference starts with the lowering of add_1 (number 2 of lowerings)
+```
+
+A lowering is the step of Inductor that turns one operation of the captured graph into its own form. For a bug of Inductor, `triage` uses the compiler bisector of PyTorch, which turns off passes and lowerings until the difference disappears. In this example from the live demo, the difference starts once Inductor lowers the addition `add_1`. For a finding of `inductor-options`, `triage` also names the options that the difference needs. The option `--build NAME=PATHS` takes the folder of another PyTorch version and repeats each finding there.
 
 ## 🧮 Checks for TPUs
 
@@ -234,7 +267,7 @@ TorchParity misses three of the 20 bugs on 2.14.1. The first bug changes a float
 | `check` | Runs one program file with and without `torch.compile` and lists each difference |
 | `reduce` | Reduces the saved programs of a run to short scripts, two of each group unless `--all` is given |
 | `groups` | Groups the shrunk programs of a run that likely show the same bug |
-| `triage` | Finds the stage of `torch.compile` behind each group and reruns the group on other PyTorch versions given with `--build` |
+| `triage` | Finds the stage of `torch.compile` and the part of Inductor behind each group, and repeats the group on other PyTorch versions given with `--build` |
 | `report` | Writes a draft of the bug report for one finding |
 | `bugs` | Checks whether the installed PyTorch still has the bugs that TorchParity found before |
 | `program` | Prints the program that a seed generates |
