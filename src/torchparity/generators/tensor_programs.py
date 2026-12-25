@@ -1331,7 +1331,11 @@ class TensorProgramBuilder:
     def initial_inputs(self) -> None:
         """Add one to three inputs, sometimes aliasing each other; a large program starts with one large input."""
         count = self.rng.choice((1, 1, 2, 2, 3))
-        first = self.add_input(self.rng.choice(LARGE_SHAPES) if self.large else self.shape())
+        shape = self.rng.choice(LARGE_SHAPES) if self.large else self.shape()
+        while self.parts is not None and not (shape and math.prod(shape)):
+            # Every layer of a module takes an input with elements and at least one dimension.
+            shape = self.shape()
+        first = self.add_input(shape)
         for _ in range(count - 1):
             roll = self.rng.random()
             if roll < 0.1:

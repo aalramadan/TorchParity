@@ -119,7 +119,7 @@ def module_scenario(changes: list[str], grad: bool) -> list[str]:
     if grad:
         out += [
             "    roots = [t for t in out if isinstance(t, torch.Tensor) and t.requires_grad]",
-            "    if roots:",
+            "    if roots and torch.is_grad_enabled():",
             "        torch.autograd.backward(roots, [T.like(t) for t in roots])",
         ]
     out.append("    observed += [T.snap(out), T.snap(list(args)), T.snap(model.state_dict())]")

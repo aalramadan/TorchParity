@@ -260,6 +260,27 @@ def test_module_programs_test_a_model_with_parameters_and_observe_its_state_and_
     assert any("torch.nn.Linear(" in s or "torch.nn.Conv" in s or "torch.nn.BatchNorm" in s for s in sources)
 
 
+def test_module_programs_start_from_an_input_that_a_layer_accepts():
+    empty = []
+    for seed in range(400):
+        builder = TensorProgramBuilder(seed, "cpu")
+        if builder.parts is not None:
+            builder.initial_inputs()
+            first = (builder.execute([]) or {})["a0"]
+            if not (first.dim() and first.numel()):
+                empty.append((seed, tuple(first.shape)))
+    assert empty == []
+
+
+def test_a_module_program_that_returns_a_view_of_an_input_runs_without_grad():
+    builder = matrix_builder(0, grad=True)
+    builder.parts = ModuleParts(training=False, lines=["self.w1 = torch.nn.Parameter(torch.randn(4))"])
+    builder.lines = ["v0 = a0 * m.w1", "v1 = a0.view(-1)"]
+    program = Program(builder.source(builder.lines, "return v0, v1", final=True))
+    assert run_program(program, "cpu").error is None
+    assert run_program(program, "cpu", inference=True).error is None
+
+
 def test_module_programs_agree_with_dynamo_uncompiled():
     statuses = [
         check_program(generate("tensor", seed, "cpu"), "cpu", resolve_configs(["eager"], "cpu")).status
