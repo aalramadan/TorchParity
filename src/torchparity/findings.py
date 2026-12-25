@@ -13,6 +13,7 @@ from torchparity.finding_causes import cause_key
 from torchparity.found_bugs import matching_bug
 from torchparity.fuzz import FINDING_FOLDERS, counted, timeout_folders, timeout_line
 from torchparity.inductor_bisect import cause_text
+from torchparity.inductor_options import options_text, without_options
 from torchparity.reduce import CRASH, Reducer, Target, matching_difference
 from torchparity.repro_script import render_repro
 from torchparity.run_folder import quoted, read_json, write_json, write_text
@@ -73,7 +74,7 @@ def crash_frames(source: str, target: Target) -> list[str]:
 def cluster_key(verdict: dict) -> tuple | None:
     """Return the configuration, kind, path section, and leaf type of the mismatch that a reduction targets."""
     target = primary_target(verdict)
-    return None if target is None else (target.config, target.kind, target.section, target.leaf)
+    return None if target is None else (without_options(target.config), target.kind, target.section, target.leaf)
 
 
 PER_GROUP = 2
@@ -101,7 +102,7 @@ def reduce_plan(
         target = saved_target(folder, verdict) if record is not None else target_of(folder, verdict)
         if target is None:
             continue
-        key = (target.config, target.kind, target.section, target.leaf)
+        key = (without_options(target.config), target.kind, target.section, target.leaf)
         if record and record.get("reproduced"):
             seen[key] += 1
             continue
@@ -429,7 +430,7 @@ def triage_groups(
 
 
 def triage_line(report: dict) -> str:
-    """Return one line on a triaged group: whether it repeats, its component, its cause, and each other build."""
+    """Return one line on a triaged group: whether it repeats, its component and cause, and each other build."""
     builds = "; ".join(
         f"{name} ({result.get('torch')}): {'shows it' if result.get('mismatch') else 'does not show it'}"
         for name, result in report["builds"].items()
@@ -440,4 +441,6 @@ def triage_line(report: dict) -> str:
         line = f"repeats {report['reproduced']}, first shown by {report['component'] or 'no single backend'}"
         if report.get("inductor_cause"):
             line += f"; {cause_text(report['inductor_cause'])}"
+        if report.get("options_needed") is not None:
+            line += f"; {options_text(report['options_needed'])}"
     return line + (f"; {builds}" if builds else "")

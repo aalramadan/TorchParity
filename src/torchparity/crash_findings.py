@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 
 from torchparity.child_check import KILL_CODES, check_in_child
-from torchparity.compile_configs import CONFIGS, resolve_configs
+from torchparity.compile_configs import find_config, resolve_configs
 from torchparity.reduce import CRASH, Target
 from torchparity.run_folder import read_json, write_json
 from torchparity.tensor_inputs import tensor_device
@@ -14,7 +14,7 @@ UNCOMPILED = "uncompiled"
 def crash_configs(device: str, stage: str | None = None) -> list[str]:
     """Return the configurations that rerun a crash: those of CRASH_CONFIGS and the one that the worker ran."""
     names = list(CRASH_CONFIGS)
-    if stage in CONFIGS and stage not in names:
+    if stage and find_config(stage) and stage not in names:
         names.append(stage)
     return [config.name for config in resolve_configs(names, device)]
 

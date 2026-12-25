@@ -11,7 +11,14 @@ from torchparity import triage as triage_module
 from torchparity.compile_configs import CONFIGS, Config
 from torchparity.findings import triage_groups, triage_line
 from torchparity.inductor_bisect import cause
-from torchparity.triage import check_with_build, localization_configs, localized_config, primary_target, triage
+from torchparity.triage import (
+    check_with_build,
+    localization_configs,
+    localized_config,
+    needed_options,
+    primary_target,
+    triage,
+)
 from torchparity.worker import run_job
 
 GRADIENT_SIN = """import torch
@@ -233,3 +240,29 @@ def test_triage_groups_bisects_a_group_whose_saved_triage_lacks_the_cause(tmp_pa
         triage_groups(tmp_path, 1, {})
     assert bisected == [{"inductor": True}]
     assert json.loads((folder / "triage.json").read_text())["inductor_cause"]["text"] == "sin"
+
+
+DRAWN = (("cpp.simdlen", 1), ("pick_loop_orders", False), ("use_dce", False))
+
+
+@pytest.mark.parametrize("needed", [(), DRAWN[1:], DRAWN[:1], DRAWN], ids=len)
+def test_triage_keeps_only_the_drawn_options_that_the_difference_needs(monkeypatch, needed):
+    mismatch = {"path": "[0]['out'][0]", "kind": "value", "severity": "gross", "detail": "differs", "dtype": "float32"}
+    flagged = {"config": "drawn", "kind": "mismatch", "severity": "gross", "mismatches": [mismatch]}
+
+    def check(items):
+        shows = {name for name, _ in needed} <= {name for name, _ in items[0]["config"]["options"]}
+        return {}, [{"status": "ok", "verdict": {"status": "mismatch" if shows else "ok", "findings": [flagged]}}]
+
+    monkeypatch.setattr(triage_module, "check_in_child", check)
+    assert needed_options(GRADIENT_SIN, mismatch_target("drawn"), Config("drawn", options=DRAWN)) == needed
+
+
+def test_triage_line_names_the_drawn_options_that_the_difference_needs():
+    report = {"reproduced": "3 of 3", "component": "Inductor", "builds": {}}
+    assert triage_line({**report, "options_needed": ["use_dce=False", "cpp.simdlen=1"]}).endswith(
+        "first shown by Inductor; the difference needs the options use_dce=False, cpp.simdlen=1"
+    )
+    assert triage_line({**report, "options_needed": []}).endswith(
+        "; Inductor shows the difference without the drawn options too"
+    )

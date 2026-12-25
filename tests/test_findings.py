@@ -364,3 +364,14 @@ def test_checks_in_children_put_every_item_of_a_tpu_into_one_child(monkeypatch):
     findings.checks_in_children([{"device": "cpu"}] * 4, 2)
     findings.checks_in_children([{"device": "tpu"}] * 4, 2)
     assert chunks == [2, 2, 4]
+
+
+def test_findings_with_different_drawn_options_share_the_reduction_budget_of_one_group(tmp_path):
+    for i, option in enumerate(("use_dce=False", "cpp.simdlen=1", "dce=True")):
+        add_finding(tmp_path, f"f{i}", SIN, f"inductor-options:{option}")
+    chosen, skipped = reduce_plan(tmp_path, None, 2)
+    assert [target.config for _, target in chosen] == [
+        "inductor-options:use_dce=False",
+        "inductor-options:cpp.simdlen=1",
+    ]
+    assert [folder.name for folder in skipped] == ["f2"]

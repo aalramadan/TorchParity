@@ -170,9 +170,23 @@ def test_report_names_the_cause_inside_inductor_that_triage_found(tmp_path, monk
     monkeypatch.setattr(finding_report, "run_script", lambda script, device, python_path="": "output")
     folder = add_case(tmp_path, "value")
     triage = {"config": "eager", "device": "cpu", "kind": "value", "inductor_cause": cause("lowerings", 4, "sin")}
+    triage["options_needed"] = ["use_dce=False"]
     (folder / "triage.json").write_text(json.dumps(triage))
     report = write_report(folder, {}).read_text()
     assert "The bisector of PyTorch: caused in Inductor by the lowering of sin (number 4 of lowerings).\n" in report
+    assert "Drawn options of Inductor: the difference needs the option use_dce=False.\n" in report
+
+
+def test_report_of_drawn_options_names_them_in_the_configuration_and_the_script(tmp_path, monkeypatch):
+    monkeypatch.setattr(finding_report, "run_script", lambda script, device, python_path="": "output")
+    folder = add_case(tmp_path, "value")
+    name = "inductor-options:cpp.simdlen=1+use_dce=False"
+    verdict = json.loads((folder / "verdict.json").read_text())
+    verdict["findings"][0]["config"] = name
+    (folder / "verdict.json").write_text(json.dumps(verdict))
+    report = write_report(folder, {}).read_text()
+    assert report.startswith("# [Inductor] ") and f"from the least compiled: {name}. " in report
+    assert "torch.compile(fn, options={'cpp.simdlen': 1, 'use_dce': False})" in (folder / "repro.py").read_text()
 
 
 def test_script_output_leaves_out_a_warning_after_the_two_results(tmp_path):

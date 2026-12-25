@@ -40,6 +40,7 @@ from torchparity.fuzz import (
 )
 from torchparity.generators import FAMILIES, generate
 from torchparity.gui.gui_command import add_gui_parser, run_gui
+from torchparity.inductor_options import without_options
 from torchparity.preflight import (
     DEVICES,
     PreflightFailed,
@@ -198,7 +199,8 @@ def campaign_options() -> argparse.ArgumentParser:
         "--configs",
         default="",
         help="compile every program under these comma-separated configurations, such as openvino,"
-        " in place of the ones that each program picks",
+        " in place of the ones that each program picks; inductor-options draws a few options of Inductor for each"
+        " program from its seed",
     )
     options.add_argument(
         "--all-templates",
@@ -253,7 +255,8 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--configs",
         default="aot_eager,inductor",
-        help=f"comma-separated, from: {', '.join(CONFIGS)} (default: %(default)s)",
+        help=f"comma-separated, from: {', '.join(CONFIGS)} (default: %(default)s);"
+        " inductor-options:NAME=VALUE+NAME=VALUE sets the options of Inductor itself",
     )
     check.add_argument(
         "--invalid-inputs",
@@ -751,7 +754,7 @@ def print_summary(run: Path) -> int:
             "the same fuzz command checks them again"
         )
     mismatches = [r for r in records if r["status"] == "mismatch"]
-    by_config = Counter(c for r in mismatches for c in r.get("configs", []))
+    by_config = Counter(c for r in mismatches for c in {without_options(c) for c in r.get("configs", [])})
     if mismatches:
         print("mismatches by configuration: " + ", ".join(f"{k} {v}" for k, v in by_config.most_common()))
     for status, title in SUMMARY_KINDS:

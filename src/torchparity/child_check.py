@@ -15,7 +15,7 @@ import torch
 import torch._inductor.runtime.cache_dir_utils as inductor_cache
 
 from torchparity.check_program import check_program, default_scenario, run_program, seed_everything
-from torchparity.compile_configs import CONFIGS, Config, resolve_configs
+from torchparity.compile_configs import CONFIGS, Config, find_config, resolve_configs
 from torchparity.device_access import jax_platforms
 from torchparity.process_groups import child_group, end_with_parent, raise_if_stopped
 from torchparity.program_loader import Program, build_target, load_module, unload_module
@@ -221,7 +221,7 @@ def item_configs(item: dict) -> list[Config]:
         config = Config(**{**named, "options": tuple(tuple(o) for o in named.get("options", ()))})
         named_backend = config.backend if isinstance(config.backend, str) else ""
         return resolve_configs([named_backend], item["device"]) and [config] if named_backend in CONFIGS else [config]
-    return resolve_configs([named], item["device"]) if named in CONFIGS else []
+    return resolve_configs([named], item["device"]) if find_config(named) else []
 
 
 def config_fields(config: Config) -> dict:

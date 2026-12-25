@@ -21,6 +21,15 @@ def test_signatures_label_each_hand_labeled_finding_of_two_runs_and_swallow_none
     assert len(LABELED) == 77 and wrong == []
 
 
+def test_the_name_of_a_drawn_option_does_not_match_the_bug_of_dynamic_shapes():
+    bug = next(bug for bug in FOUND_BUGS if bug.id == "strided-flatten-dynamic")
+    mismatch = {"path": "[0]['out'][0]", "kind": "value", "severity": "gross", "detail": "differs"}
+    for config, found in (("inductor-dynamic", bug), ("inductor-options:cpp.dynamic_threads=True", None)):
+        flagged = {"config": config, "kind": "mismatch", "severity": "gross", "mismatches": [mismatch]}
+        verdict = {"status": "mismatch", "device": "cpu", "findings": [flagged]}
+        assert matching_bug(verdict, bug.probe) == found
+
+
 def test_every_found_bug_has_a_unique_id_a_title_and_a_probe():
     assert len({bug.id for bug in FOUND_BUGS}) == len(FOUND_BUGS) == 15
     assert all(bug.title and "def " in bug.probe for bug in FOUND_BUGS)

@@ -11,6 +11,7 @@ from torchparity.finding_causes import cause_key, differing_call
 from torchparity.findings import group_findings, reduction_of, saved_target, target_of, verdict_of
 from torchparity.fuzz import recheck_command
 from torchparity.inductor_bisect import cause_text
+from torchparity.inductor_options import options_text
 from torchparity.reduce import CRASH, Target, leaf_type, matching_difference
 from torchparity.repro_script import compile_call, render_repro
 from torchparity.run_folder import read_json, running_build, write_text
@@ -70,7 +71,8 @@ def showing_configs(folder: Path, verdict: dict, target: Target) -> list[str]:
     if target.config not in triaged:
         # Triage kept the options of this configuration under each backend, which no configuration name states.
         triaged = {}
-    found = [c for c in CONFIGS if triaged.get(c) or matching_difference(verdict, replace(target, config=c))]
+    names = dict.fromkeys((*CONFIGS, target.config))
+    found = [c for c in names if triaged.get(c) or matching_difference(verdict, replace(target, config=c))]
     return found or [target.config]
 
 
@@ -176,6 +178,8 @@ def write_report(folder: Path, builds: dict[str, dict]) -> Path:
     ]
     if triage.get("inductor_cause"):
         lines += ["", f"The bisector of PyTorch: {cause_text(triage['inductor_cause'])}."]
+    if triage.get("options_needed") is not None:
+        lines += ["", f"Drawn options of Inductor: {options_text(triage['options_needed'])}."]
     if len(members) > 1:
         same = f"Findings of the run with the same stage, kind, and cause ({len(members)}): {', '.join(members)}."
         lines += ["", same]

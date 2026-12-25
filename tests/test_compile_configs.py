@@ -6,7 +6,14 @@ import pytest
 import torch
 
 from torchparity.check_program import check_program
-from torchparity.compile_configs import CONFIGS, TPU_TOPOLOGY_VARIABLE, resolve_configs, sampled_configs
+from torchparity.compile_configs import (
+    CONFIGS,
+    TPU_TOPOLOGY_VARIABLE,
+    config_on,
+    find_config,
+    resolve_configs,
+    sampled_configs,
+)
 from torchparity.program_loader import Program
 
 
@@ -181,6 +188,17 @@ def test_fuzzing_adds_compiled_autograd_to_a_small_share_of_programs():
     assert all(
         sampled_configs(["inductor-fallback-random"], seed) == ["inductor-fallback-random"] for seed in range(500)
     )
+
+
+def test_a_name_with_drawn_options_gives_inductor_with_these_options():
+    name = "inductor-options:cpp.simdlen=1+use_dce=False"
+    config = find_config(name)
+    assert config is not None and config.name == name and config.backend == "inductor"
+    assert config.compile_arguments()["options"] == {"cpp.simdlen": 1, "use_dce": False}
+    assert resolve_configs([name], "cpu") == [config] == [config_on(name, "cuda")]
+    assert find_config("inductor-options:use_dce") is None and find_config(None) is None
+    with pytest.raises(ValueError, match="unknown configurations: inductor-options:use_dce;"):
+        resolve_configs(["inductor-options:use_dce"], "cpu")
 
 
 def test_new_configurations_are_known_by_name():

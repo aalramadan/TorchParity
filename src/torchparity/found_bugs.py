@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from torchparity.child_check import check_in_child
+from torchparity.inductor_options import without_options
 from torchparity.reduce import CRASH
 from torchparity.triage import primary_target
 
@@ -45,7 +46,7 @@ def finding_facts(verdict: dict, source: str) -> FindingFacts | None:
     mismatches = tuple(m for f in flagged for m in f.get("mismatches", []))
     error = " ".join(f.get("error", "") for f in verdict.get("findings", []) if f.get("kind") == "error")
     detail = next((m.get("detail", "") for m in mismatches if m.get("kind") == target.kind), "")
-    return FindingFacts(target.config, target.kind, target.leaf, detail, error, source, mismatches)
+    return FindingFacts(without_options(target.config), target.kind, target.leaf, detail, error, source, mismatches)
 
 
 def _values(detail: str) -> tuple[str, str] | None:

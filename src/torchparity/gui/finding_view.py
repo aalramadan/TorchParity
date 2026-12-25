@@ -5,6 +5,7 @@ from pathlib import Path
 from torchparity.gui.difference_fields import difference_fields
 from torchparity.gui.run_catalog import RunCatalog, ServedRun
 from torchparity.inductor_bisect import cause_text
+from torchparity.inductor_options import options_text
 from torchparity.run_folder import quoted, read_json
 
 REPORT = "report.md"
@@ -69,11 +70,12 @@ def group_file(catalog: RunCatalog, served: ServedRun, folder: str, name: str) -
 def triage_view(triage: dict) -> dict:
     """Return the result of triage as rows of configurations and of builds."""
     other = triage.get("other_device")
-    cause = triage.get("inductor_cause")
+    cause, needed = triage.get("inductor_cause"), triage.get("options_needed")
     return {
         "reproduced": triage.get("reproduced"),
         "component": triage.get("component"),
         "inductor_cause": {**cause, "summary": cause_text(cause)} if cause else None,
+        "options": None if needed is None else options_text(needed),
         "configs": [{"name": name, "shows": shows} for name, shows in (triage.get("backends") or {}).items()],
         "other_device": other,
         "builds": [

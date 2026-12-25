@@ -4,6 +4,7 @@ import pytest
 import torch
 import torch._inductor.config
 
+from torchparity.inductor_options import OPTIONS_CONFIG, draw_options, options_name
 from torchparity.worker import (
     FIRST_JOB_ALLOWANCE_MB,
     MAX_RESIDENT_MB,
@@ -12,6 +13,7 @@ from torchparity.worker import (
     _environment_failure,
     memory_limit,
     restore_torch_settings,
+    run_job,
     torch_settings,
 )
 from torchparity.worker_pool import WorkerPool
@@ -115,3 +117,13 @@ def test_restoring_the_settings_sets_back_only_what_a_program_changed_without_wa
 def test_a_lack_of_memory_or_threads_in_the_compiler_counts_as_a_failure_of_the_machine(error):
     verdict = {"status": "error", "findings": [{"config": "eager", "kind": "error", "error": error}]}
     assert _environment_failure(verdict) == error
+
+
+def test_a_job_draws_the_options_of_its_seed_and_names_them_in_its_verdict(tmp_path):
+    source = "import torch\n\ndef fn(x):\n    return (x + 1,)\n\ndef inputs(T):\n    return (T.randn(3),)\n"
+    job = {"id": 0, "source": source, "device": "cpu", "configs": [OPTIONS_CONFIG]}
+    for seed in (3, None):
+        verdict = run_job({**job, "seed": seed}, tmp_path / "current.py")["verdict"]
+        name = options_name(draw_options(source if seed is None else seed))
+        assert verdict["status"] == "ok" and list(verdict["compiled"]) == [name]
+        assert (tmp_path / "stage.txt").read_text() == name

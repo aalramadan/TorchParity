@@ -3,9 +3,10 @@ from dataclasses import replace
 from typing import Protocol
 
 from torchparity.child_check import check_in_child, config_fields
-from torchparity.compile_configs import CONFIGS, LOCALIZATION, Config, resolve_configs
+from torchparity.compile_configs import LOCALIZATION, Config, find_config, resolve_configs
 from torchparity.finding_causes import stage_of
 from torchparity.inductor_bisect import bisect_backend, bisect_in_child
+from torchparity.inductor_options import Options, named_options, option_texts
 from torchparity.reduce import (
     CRASH,
     CheckPool,
@@ -95,7 +96,7 @@ def triage(
 
     for i in range(repeats):
         job([target.config], target.device, f"repeat{i}")
-    base = CONFIGS.get(target.config)
+    base = find_config(target.config)
     inference = base is not None and base.inference
     # A configuration with dynamic shapes, a mode, or options keeps them under each backend it is localized to;
     # workers take configurations by name, therefore these checks run in a child process.
@@ -133,6 +134,8 @@ def triage(
     reproduced = sum(keeps_target(by_tag.get(f"repeat{i}", {}), target) for i in range(repeats))
     first = next((b for b in stages if backends[b]), None)
     inductor_cause = bisect_finding(source, target, backends) if reproduced else None
+    first_in_inductor = bisect_backend(backends) is not None
+    drawn = bool(reproduced) and first_in_inductor and named_options(target.config) is not None
     return {
         "config": target.config,
         "device": target.device,
@@ -141,6 +144,7 @@ def triage(
         "backends": backends,
         "component": COMPONENTS.get(first, stage_of(first)) if first else None,
         "inductor_cause": inductor_cause,
+        "options_needed": option_texts(needed_options(source, target, base)) if drawn and base else None,
         "other_device": (
             {
                 "device": other,
@@ -159,10 +163,32 @@ def triage(
 def bisect_finding(source: str, target: Target, backends: dict[str, bool]) -> dict | None:
     """Return what the bisection of a finding names inside Inductor, or None where Inductor does not show it first."""
     backend = bisect_backend(backends)
-    base = CONFIGS.get(target.config)
+    base = find_config(target.config)
     if backend is None or base is None:
         return None
     return bisect_in_child(source, target, localized_config(base, backend), backend)
+
+
+def needed_options(source: str, target: Target, base: Config) -> Options:
+    """Return the options of a configuration without which a program no longer shows the difference."""
+
+    def shown_with(options: Options) -> bool:
+        item = {
+            "source": source,
+            "device": target.device,
+            "config": config_fields(replace(base, options=options)),
+            "invalid_inputs": target.kind == "accepts-invalid",
+        }
+        return shows_target(check_in_child([item])[1][0], target)
+
+    if shown_with(()):
+        return ()
+    needed = base.options
+    for option in base.options:
+        rest = tuple(o for o in needed if o != option)
+        if rest and shown_with(rest):
+            needed = rest
+    return needed
 
 
 def localization_configs(name: str) -> tuple[str, ...]:
@@ -170,7 +196,7 @@ def localization_configs(name: str) -> tuple[str, ...]:
 
     A compiler other than Inductor takes the place of Inductor under its own configuration.
     """
-    base = CONFIGS.get(name)
+    base = find_config(name)
     if base is None or name in LOCALIZATION or base.backend in LOCALIZATION:
         return LOCALIZATION
     return (*(c for c in LOCALIZATION if c != "inductor"), name)

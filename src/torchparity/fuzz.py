@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from torchparity.child_check import build_of
-from torchparity.compile_configs import CONFIGS, resolve_configs
+from torchparity.compile_configs import find_config, resolve_configs
 from torchparity.device_access import usable_workers
 from torchparity.found_bugs import FOUND_BUGS, GONE, TEMPLATES_VARIABLE, probe_states
 from torchparity.preflight import (
@@ -377,7 +377,7 @@ def recheck_command(folder: Path) -> str:
     """Return the command that checks the program of a timeout again, with three times the time of its family."""
     verdict = read_json(folder / "verdict.json") or {}
     stage = verdict.get("stage")
-    configs = f" --configs {stage}" if stage in CONFIGS else ""
+    configs = f" --configs {stage}" if find_config(stage) else ""
     seconds = 3 * FAMILY_TIMEOUT.get(verdict.get("family", ""), 600.0)
     device = verdict.get("device", "cpu")
     return f"torchparity check {quoted(folder / 'program.py')} --device {device}{configs} --timeout {seconds:g}"

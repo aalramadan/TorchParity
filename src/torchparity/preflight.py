@@ -15,7 +15,7 @@ from pathlib import Path
 import torch
 
 from torchparity.child_check import child_environment
-from torchparity.compile_configs import CONFIGS, TPU_TOPOLOGY_VARIABLE, resolve_configs
+from torchparity.compile_configs import TPU_TOPOLOGY_VARIABLE, config_on, resolve_configs
 from torchparity.device_access import jax_platforms
 from torchparity.process_groups import child_group, end_with_parent
 from torchparity.tensor_inputs import tensor_device
@@ -130,7 +130,7 @@ def tpu_problem(timeout: float = 300.0) -> str | None:
 
 def toolchain(name: str) -> str | None:
     """Return the configuration whose trivial compile shows whether this machine compiles for name, or None."""
-    config = CONFIGS[name]
+    config = config_on(name, "cpu")
     if config.backend in NO_COMPILER:
         return None
     if config.backend != "inductor":

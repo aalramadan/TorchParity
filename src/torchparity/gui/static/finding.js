@@ -158,7 +158,8 @@ function triagePanel(data) {
   const from = data.triage_folder !== data.folder ? note("From the first finding of the group, ", link(data.triage_folder, hashOf("finding", data.run, data.triage_folder)), ".") : null;
   const facts = el("dl", "stats", stat("Repeats", triage.reproduced || "-"), stat("First shown by", triage.component || "no single stage"));
   const cause = triage.inductor_cause ? note(`${triage.inductor_cause.summary}.`) : null;
-  return panel("Triage", "Each stage of torch.compile and each PyTorch build", facts, cause, from, el("h3", "", "Configurations"), configs, other, el("h3", "", "Builds"), builds);
+  const options = triage.options ? note(`Drawn options of Inductor: ${triage.options}.`) : null;
+  return panel("Triage", "Each stage of torch.compile and each PyTorch build", facts, cause, options, from, el("h3", "", "Configurations"), configs, other, el("h3", "", "Builds"), builds);
 }
 
 export async function renderFinding(view) {

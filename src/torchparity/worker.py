@@ -14,6 +14,7 @@ import torch._inductor.config
 from torchparity.check_program import check_program
 from torchparity.compile_configs import CONFIGS, resolve_configs, sampled_configs
 from torchparity.generators import generate
+from torchparity.inductor_options import with_drawn_options
 from torchparity.process_groups import end_with_parent
 from torchparity.program_loader import Program
 
@@ -190,7 +191,9 @@ def run_job(job: dict, current: Path) -> dict:
         names = job.get("configs") or program.meta.get("configs") or ["inductor"]
         if not job.get("configs") and job.get("seed") is not None:
             names = sampled_configs(names, job["seed"])
-        configs = resolve_configs(names, job["device"])
+        # A program without a seed draws its options from its text.
+        seed = program.source if job.get("seed") is None else job["seed"]
+        configs = resolve_configs(with_drawn_options(names, seed), job["device"])
         if job.get("inference"):
             configs = [replace(config, inference=True) for config in configs]
         verdict = check_program(
