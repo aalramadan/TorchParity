@@ -114,7 +114,7 @@ torchparity gui runs/python --open
 
 The command shows the run of the Quick Start in the browser. While a run is still going, the page follows its progress. It also accepts several run folders at once.
 
-![The page of one finding, with the values of its difference in a table, the generated program next to the short program that shrinking kept, and the stage of torch.compile that shows the bug first](https://raw.githubusercontent.com/aalramadan/TorchParity/edad812fede582c96054d6d9938eeeebb8e7a931/docs/finding.png)
+![The page of one finding, with the values of its difference in a table, the generated program next to the short program that shrinking kept, the stage of torch.compile that shows the bug first, and the operation where the difference starts](https://raw.githubusercontent.com/aalramadan/TorchParity/main/docs/finding.png)
 
 | Page | What it shows |
 |---|---|
