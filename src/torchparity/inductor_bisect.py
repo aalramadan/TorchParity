@@ -1,6 +1,7 @@
 """Names the pass, the lowering, or the option of Inductor that causes a difference, with the bisector of PyTorch."""
 
 import os
+import re
 import sys
 from dataclasses import asdict, replace
 
@@ -17,6 +18,7 @@ BISECT_MODULE = "torchparity.inductor_bisect"
 BISECT_SECONDS = 900.0
 DECOMPOSITIONS = "aot_eager_decomp_partition"
 PARTS = {"lowerings": "lowering of", "decomposition": "decomposition of"}
+OPERATOR = re.compile(r"<OpOverload\(op='([^']*)', overload='([^']*)'\)>")
 CRASHES = "a crash ends the process that would bisect it"
 NOT_REPEATED = "the difference did not repeat in the process of the bisection"
 NONDETERMINISTIC = "the program is nondeterministic"
@@ -128,7 +130,8 @@ class Bisection:
         subsystem = found.subsystem or ""
         if self.gone_with(subsystem, number) or not self.gone_with(subsystem, number - 1):
             raise UnsettledError(UNSTABLE)
-        return cause(subsystem, number, found.debug_info or "without a name", option)
+        name = OPERATOR.sub(r"\1.\2", found.debug_info or "without a name")
+        return cause(subsystem, number, name, option)
 
     def search(self) -> BisectionResult | None:
         """Run the bisector of PyTorch on the backend that shows the difference."""

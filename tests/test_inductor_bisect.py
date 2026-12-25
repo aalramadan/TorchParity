@@ -90,7 +90,7 @@ def test_bisection_names_the_pass_that_changes_the_result():
 def test_bisection_names_the_decomposition_that_changes_the_result():
     backend = "aot_eager_decomp_partition"
     found = bisect_in_child(WRONG_DECOMPOSITION, mismatch_target("inductor"), CONFIGS[backend], backend)
-    assert found["subsystem"] == "decomposition" and "silu" in found["text"]
+    assert found["subsystem"] == "decomposition" and "aten.silu" in found["text"] and "<" not in found["text"]
 
 
 @pytest.mark.parametrize(
