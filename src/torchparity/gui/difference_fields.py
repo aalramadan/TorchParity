@@ -1,6 +1,7 @@
 import re
 
-FIELDS = ("count", "total", "index", "uncompiled", "compiled", "float64", "error", "allowed")
+NUMBERS = ("uncompiled", "compiled", "float64", "error", "allowed")
+FIELDS = ("count", "total", "index", *NUMBERS)
 
 _COUNTED = re.compile(r"(\d+) of (\d+) (?:elements|zeros)")
 _INDEX = re.compile(r"; at (\([^)]*\)) ")
@@ -32,7 +33,10 @@ def difference_fields(mismatch: dict) -> dict:
     The key `source` says which: "fields" for a verdict that carries them, "detail" for an older one.
     """
     given = any(mismatch.get(name) is not None for name in FIELDS)
-    fields = {name: mismatch.get(name) for name in FIELDS} if given else detail_fields(mismatch.get("detail", ""))
+    text = detail_fields(mismatch.get("detail", ""))
+    fields = {name: mismatch.get(name) for name in FIELDS} if given else text
+    # A verdict stores NaN and infinity as null, since JSON has no such numbers, and its text names them.
+    fields |= {name: text[name] for name in NUMBERS if fields[name] is None}
     return {
         "path": mismatch.get("path", ""),
         "kind": mismatch.get("kind", ""),

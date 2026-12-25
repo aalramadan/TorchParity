@@ -55,6 +55,25 @@ def test_difference_fields_prefers_the_fields_of_the_verdict_over_its_text():
     assert fields["source"] == "fields" and fields["detail"] == "uncompiled 1, compiled 2"
 
 
+def test_difference_fields_names_a_nan_or_an_infinity_that_a_verdict_stores_as_null():
+    mismatch = {
+        "path": "[0]",
+        "kind": "nonfinite",
+        "severity": "gross",
+        "detail": "12 of 16 elements differ in NaN or infinity; at (0, 1) uncompiled -0.0, compiled nan",
+        "dtype": "float32",
+        "count": 12,
+        "total": 16,
+        "index": [0, 1],
+        "uncompiled": -0.0,
+        "compiled": None,
+        "float64": 1.0,
+    }
+    fields = difference_fields(mismatch)
+    assert (fields["compiled"], fields["float64"], fields["index"]) == ("nan", 1.0, [0, 1])
+    assert fields["source"] == "fields"
+
+
 def test_difference_fields_falls_back_to_the_text_of_an_older_verdict():
     mismatch = {"path": "[0]", "kind": "python", "severity": "gross", "detail": "uncompiled 1, compiled 2"}
     fields = difference_fields(mismatch)
