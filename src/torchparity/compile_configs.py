@@ -33,6 +33,8 @@ class Config:
     own_random: bool = False
     # The compiled code sets each number below the smallest normal number of its type to zero, as XLA and IREE do.
     flushes_subnormals: bool = False
+    # Each output of the compiled code is a tensor of its own, also where the program returns a view.
+    returns_copies: bool = False
     fullgraph: bool = False
     compiled_autograd: bool = False
     # A call of the compiled code that fails leaves the runtime of the process broken for every later call.
@@ -97,6 +99,7 @@ CONFIGS = {
             cpu_only=True,
             inference=True,
             own_random=True,
+            returns_copies=True,
         ),
         Config(
             "onnxruntime",
@@ -117,6 +120,7 @@ CONFIGS = {
             inference=True,
             own_random=True,
             flushes_subnormals=True,
+            returns_copies=True,
             restart_after_failed_call=True,
         ),
         Config(

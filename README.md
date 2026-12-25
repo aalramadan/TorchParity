@@ -162,6 +162,8 @@ A configuration is one way to call `torch.compile`. Without `--configs`, `check`
 
 `run` and `fuzz` check random programs under a configuration in the same way, for example with `torchparity run --configs openvino --out runs/openvino --minutes 10`. On the GPU, AOTInductor also needs `CUDA_HOME` and the driver library `libcuda.so` on the path of the linker. `torchparity check --help` lists further options of Inductor.
 
+A program may return a view, such as `x[0]`, which refers to the memory of another tensor. PyTorch keeps this link under `torch.compile`, while OpenVINO and IREE return a copy in new memory. Therefore, TorchParity accepts a copy in place of a view for these two configurations. It still reports a compiled result that shares memory although the program returns a copy, such as `x.clone()`.
+
 ## 🧮 Checks for TPUs
 
 A tensor processing unit (TPU) is an accelerator chip of Google. Two libraries of Google run PyTorch code on a TPU. The first one, [torchax](https://github.com/google/torchax), translates each tensor operation to JAX, the array library of Google. The second one, [TorchTPU](https://github.com/google-pytorch/torch_tpu), adds the device `tpu` to PyTorch itself. An incorrect translation changes a result without any warning, as a bug of Inductor does. TorchParity finds such errors with JAX on the CPU, with the TPU compiler, and on a TPU.

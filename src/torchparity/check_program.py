@@ -12,6 +12,7 @@ from torch._dynamo.utils import counters
 
 from torchparity.compare import Mismatch, compare_runs, exceeds_float32, explained_by_tpu
 from torchparity.compile_configs import Config
+from torchparity.copied_outputs import without_lost_views
 from torchparity.float64_reference import CallsInContext, CastRecord, RandomDraws, to_float64, watch_eager
 from torchparity.program_loader import Program, build_target, load_module, unload_module
 from torchparity.tensor_inputs import NUDGED, TensorFactory, snapshot, tensor_device
@@ -150,10 +151,11 @@ def _storage_sharing(tensors: list[torch.Tensor]) -> list[int | None]:
 
 def _probe_aliasing(out, args):
     """Map the storage that outputs and inputs share, then add one to each floating output in place."""
-    sharing = _storage_sharing(_tensors_in(out) + _tensors_in(list(args)))
+    returned = _tensors_in(out)
+    sharing = _storage_sharing(returned + _tensors_in(list(args)))
     raised = []
     with torch.no_grad():
-        for t in _tensors_in(out):
+        for t in returned:
             if not (t.is_floating_point() or t.is_complex()):
                 continue
             try:
@@ -161,7 +163,7 @@ def _probe_aliasing(out, args):
                 raised.append(None)
             except RuntimeError as exc:
                 raised.append(type(exc).__name__)
-    return {"storage": sharing, "raised": raised, "args": snapshot(list(args))}
+    return {"outputs": len(returned), "storage": sharing, "raised": raised, "args": snapshot(list(args))}
 
 
 def run_program(
@@ -365,6 +367,8 @@ def check_program(
                 mismatches = [m for m in left if m.path in paths]
         if device == "tpu":
             mismatches = [m for m in mismatches if not explained_by_tpu(m)]
+        if config.returns_copies:
+            mismatches = without_lost_views(mismatches, plain.leaves, compiled.leaves)
         if mismatches:
             severity = "gross" if any(m.severity == "gross" for m in mismatches) else "precision"
             findings.append(
