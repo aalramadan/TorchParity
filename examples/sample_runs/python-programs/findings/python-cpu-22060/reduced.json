@@ -1,0 +1,27 @@
+{
+  "reproduced": true,
+  "config": "eager",
+  "device": "cpu",
+  "kind": "python",
+  "gross": true,
+  "section": "[0]",
+  "leaf": "str/str",
+  "checks": 414,
+  "seconds": 38.0,
+  "lines": 23,
+  "difference": {
+    "path": "[0][0][0][7]",
+    "kind": "python",
+    "severity": "gross",
+    "detail": "uncompiled '-', compiled '0'",
+    "dtype": null,
+    "count": null,
+    "total": null,
+    "index": null,
+    "uncompiled": null,
+    "compiled": null,
+    "float64": null,
+    "error": null,
+    "allowed": null
+  }
+}

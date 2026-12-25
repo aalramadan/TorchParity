@@ -1,0 +1,36 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "eager",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[3][1][4]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled 'Box(17)', compiled 'Box(8)'",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.176,
+  "compiled": {
+    "eager": {
+      "graphs": 2,
+      "graph_breaks": 2
+    }
+  }
+}

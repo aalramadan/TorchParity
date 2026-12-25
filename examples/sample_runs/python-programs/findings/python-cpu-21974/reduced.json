@@ -1,0 +1,27 @@
+{
+  "reproduced": true,
+  "config": "eager",
+  "device": "cpu",
+  "kind": "python",
+  "gross": true,
+  "section": "[0]",
+  "leaf": "str/str",
+  "checks": 422,
+  "seconds": 33.5,
+  "lines": 21,
+  "difference": {
+    "path": "[0][1][0]",
+    "kind": "python",
+    "severity": "gross",
+    "detail": "uncompiled 'Point(x=1, y=3)', compiled 'Point(x=3, y=1)'",
+    "dtype": null,
+    "count": null,
+    "total": null,
+    "index": null,
+    "uncompiled": null,
+    "compiled": null,
+    "float64": null,
+    "error": null,
+    "allowed": null
+  }
+}

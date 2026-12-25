@@ -1,0 +1,43 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "inductor",
+      "kind": "mismatch",
+      "severity": "precision",
+      "mismatches": [
+        {
+          "path": "[3]['grads'][5]",
+          "kind": "signed-zero",
+          "severity": "precision",
+          "detail": "8 of 256 zeros differ in sign; at (12, 1) uncompiled 0.0, compiled -0.0",
+          "dtype": "float16",
+          "count": 8,
+          "total": 256,
+          "index": [
+            12,
+            1
+          ],
+          "uncompiled": 0.0,
+          "compiled": -0.0,
+          "float64": 0.0,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 12.683,
+  "compiled": {
+    "aot_eager": {
+      "graphs": 1,
+      "graph_breaks": 0
+    },
+    "inductor": {
+      "graphs": 1,
+      "graph_breaks": 0
+    }
+  }
+}

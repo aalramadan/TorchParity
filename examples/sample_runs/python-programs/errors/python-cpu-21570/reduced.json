@@ -1,0 +1,22 @@
+{
+  "reproduced": true,
+  "config": "eager",
+  "device": "cpu",
+  "kind": "error:TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py)",
+  "gross": true,
+  "section": "TorchRuntimeError",
+  "leaf": "",
+  "checks": 242,
+  "seconds": 15.3,
+  "lines": 15,
+  "difference": {
+    "config": "eager",
+    "kind": "error",
+    "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4573)"
+  },
+  "cause": {
+    "type": "RuntimeError",
+    "message": "Expected cond to be True, but got False. (Could this error message be improved? If so, please report an enhancement request to PyTorch.)",
+    "where": "__init__.py:_check_with"
+  }
+}

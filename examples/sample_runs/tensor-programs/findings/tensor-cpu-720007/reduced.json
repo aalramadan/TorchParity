@@ -1,0 +1,30 @@
+{
+  "reproduced": true,
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "signed-zero",
+  "gross": false,
+  "section": "grads",
+  "leaf": "",
+  "checks": 55,
+  "seconds": 31.0,
+  "lines": 11,
+  "difference": {
+    "path": "[1]['grads'][0]",
+    "kind": "signed-zero",
+    "severity": "precision",
+    "detail": "1 of 2 zeros differ in sign; at (0, 1) uncompiled 0.0, compiled -0.0",
+    "dtype": "float32",
+    "count": 1,
+    "total": 2,
+    "index": [
+      0,
+      1
+    ],
+    "uncompiled": 0.0,
+    "compiled": -0.0,
+    "float64": 0.0,
+    "error": null,
+    "allowed": null
+  }
+}

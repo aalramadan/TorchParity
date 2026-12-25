@@ -1,0 +1,30 @@
+{
+  "reproduced": true,
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "signed-zero",
+  "gross": false,
+  "section": "out",
+  "leaf": "",
+  "checks": 68,
+  "seconds": 31.4,
+  "lines": 12,
+  "difference": {
+    "path": "[0]['out'][0]",
+    "kind": "signed-zero",
+    "severity": "precision",
+    "detail": "2 of 17 zeros differ in sign; at (0, 7) uncompiled 0.0, compiled -0.0",
+    "dtype": "float32",
+    "count": 2,
+    "total": 17,
+    "index": [
+      0,
+      7
+    ],
+    "uncompiled": 0.0,
+    "compiled": -0.0,
+    "float64": 0.0,
+    "error": null,
+    "allowed": null
+  }
+}

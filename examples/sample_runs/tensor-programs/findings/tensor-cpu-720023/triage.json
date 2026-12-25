@@ -1,0 +1,30 @@
+{
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "value",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": false,
+    "aot_eager": false,
+    "aot_eager_decomp_partition": false,
+    "inductor": true
+  },
+  "component": "Inductor",
+  "inductor_cause": {
+    "subsystem": "lowerings",
+    "number": 10,
+    "text": "convert_element_type_1",
+    "option": "emulate_precision_casts=True",
+    "unsettled": null
+  },
+  "options_needed": null,
+  "other_device": {
+    "device": "cuda",
+    "mismatch": true,
+    "status": "mismatch"
+  },
+  "builds": {},
+  "folder": "tensor-cpu-720023",
+  "duplicates": [],
+  "count": 1
+}

@@ -1,0 +1,30 @@
+{
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "signed-zero",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": false,
+    "aot_eager": false,
+    "aot_eager_decomp_partition": true,
+    "inductor": true
+  },
+  "component": "decompositions",
+  "inductor_cause": {
+    "subsystem": "decomposition",
+    "number": 6,
+    "text": "aten.native_layer_norm.default",
+    "option": null,
+    "unsettled": null
+  },
+  "options_needed": null,
+  "other_device": {
+    "device": "cuda",
+    "mismatch": true,
+    "status": "mismatch"
+  },
+  "builds": {},
+  "folder": "tensor-cpu-720190",
+  "duplicates": [],
+  "count": 1
+}

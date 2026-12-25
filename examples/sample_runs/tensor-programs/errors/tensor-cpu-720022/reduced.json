@@ -1,0 +1,22 @@
+{
+  "reproduced": true,
+  "config": "aot_eager",
+  "device": "cpu",
+  "kind": "error:BackendCompilerFailed: RuntimeError: one of the variables needed for gradient computation has been modified by an inplac",
+  "gross": true,
+  "section": "BackendCompilerFailed: RuntimeError",
+  "leaf": "",
+  "checks": 72,
+  "seconds": 42.8,
+  "lines": 15,
+  "difference": {
+    "config": "aot_eager",
+    "kind": "error",
+    "error": "BackendCompilerFailed: RuntimeError: one of the variables needed for gradient computation has been modified by an inplace operation: [torch.HalfTensor [1, 0, 1, 2]], which is output 0 of Div, is at version 1; expected version 0 instead. Hint: the backtrace further above shows the operation that failed to compute its gradient. The va... (at graph.py:1113)"
+  },
+  "cause": {
+    "type": "RuntimeError",
+    "message": "one of the variables needed for gradient computation has been modified by an inplace operation: [torch.HalfTensor [1, 0, 1, 2]], which is output 0 of Div, is at version 1; expected version 0 instead. Hint: the backtrace further above shows the operation that failed to compute its gradient. The varia",
+    "where": "graph.py:_engine_run_backward"
+  }
+}

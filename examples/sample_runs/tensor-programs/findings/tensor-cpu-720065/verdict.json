@@ -1,0 +1,72 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "inductor",
+      "kind": "mismatch",
+      "severity": "precision",
+      "mismatches": [
+        {
+          "path": "[0]['out'][4]",
+          "kind": "signed-zero",
+          "severity": "precision",
+          "detail": "2 of 17 zeros differ in sign; at (0, 7) uncompiled 0.0, compiled -0.0",
+          "dtype": "float32",
+          "count": 2,
+          "total": 17,
+          "index": [
+            0,
+            7
+          ],
+          "uncompiled": 0.0,
+          "compiled": -0.0,
+          "float64": 0.0,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    },
+    {
+      "config": "inductor-dynamic",
+      "kind": "mismatch",
+      "severity": "precision",
+      "mismatches": [
+        {
+          "path": "[0]['out'][4]",
+          "kind": "signed-zero",
+          "severity": "precision",
+          "detail": "2 of 17 zeros differ in sign; at (0, 7) uncompiled 0.0, compiled -0.0",
+          "dtype": "float32",
+          "count": 2,
+          "total": 17,
+          "index": [
+            0,
+            7
+          ],
+          "uncompiled": 0.0,
+          "compiled": -0.0,
+          "float64": 0.0,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 5.954,
+  "compiled": {
+    "aot_eager": {
+      "graphs": 1,
+      "graph_breaks": 0
+    },
+    "inductor": {
+      "graphs": 1,
+      "graph_breaks": 0
+    },
+    "inductor-dynamic": {
+      "graphs": 1,
+      "graph_breaks": 0
+    }
+  }
+}

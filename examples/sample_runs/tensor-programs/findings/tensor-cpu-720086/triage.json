@@ -1,0 +1,26 @@
+{
+  "config": "aot_eager",
+  "device": "cpu",
+  "kind": "value",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": false,
+    "aot_eager": true,
+    "aot_eager_decomp_partition": false,
+    "inductor": true
+  },
+  "component": "AOTAutograd",
+  "inductor_cause": null,
+  "options_needed": null,
+  "other_device": {
+    "device": "cuda",
+    "mismatch": true,
+    "status": "mismatch"
+  },
+  "builds": {},
+  "folder": "tensor-cpu-720086",
+  "duplicates": [
+    "findings/tensor-cpu-720172"
+  ],
+  "count": 2
+}

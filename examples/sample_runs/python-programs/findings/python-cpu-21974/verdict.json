@@ -1,0 +1,36 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "eager",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[0][1][5]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled 'Point(x=1, y=3, tags=[])', compiled 'Point(x=3, y=1, tags=[])'",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.082,
+  "compiled": {
+    "eager": {
+      "graphs": 1,
+      "graph_breaks": 0
+    }
+  }
+}

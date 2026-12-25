@@ -1,0 +1,24 @@
+{
+  "config": "aot_eager",
+  "device": "cpu",
+  "kind": "error:BackendCompilerFailed: RuntimeError: one of the variables needed for gradient computation has been modified by an inplac",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": false,
+    "aot_eager": true,
+    "aot_eager_decomp_partition": true,
+    "inductor": true
+  },
+  "component": "AOTAutograd",
+  "inductor_cause": null,
+  "options_needed": null,
+  "other_device": {
+    "device": "cuda",
+    "mismatch": true,
+    "status": "error"
+  },
+  "builds": {},
+  "folder": "tensor-cpu-720022",
+  "duplicates": [],
+  "count": 1
+}

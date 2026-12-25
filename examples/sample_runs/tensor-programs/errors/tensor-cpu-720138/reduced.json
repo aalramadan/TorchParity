@@ -1,0 +1,23 @@
+{
+  "reproduced": true,
+  "config": "aot_eager",
+  "device": "cpu",
+  "kind": "error:BackendCompilerFailed: RuntimeError: one of the variables needed for gradient computation has been modified by an inplac",
+  "gross": true,
+  "section": "BackendCompilerFailed: RuntimeError",
+  "leaf": "",
+  "checks": 104,
+  "seconds": 31.5,
+  "lines": 40,
+  "difference": {
+    "config": "aot_eager",
+    "kind": "error",
+    "error": "BackendCompilerFailed: RuntimeError: one of the variables needed for gradient computation has been modified by an inplace operation: [torch.FloatTensor [7, 2, 12]], which is output 0 of torch::autograd::CopySlices, is at version 2; expected version 0 instead. Hint: the backtrace further above shows the operation that failed to compu... (at graph.py:1113)"
+  },
+  "stopped_at_limit": true,
+  "cause": {
+    "type": "RuntimeError",
+    "message": "one of the variables needed for gradient computation has been modified by an inplace operation: [torch.FloatTensor [7, 2, 12]], which is output 0 of torch::autograd::CopySlices, is at version 2; expected version 0 instead. Hint: the backtrace further above shows the operation that failed to compute ",
+    "where": "graph.py:_engine_run_backward"
+  }
+}

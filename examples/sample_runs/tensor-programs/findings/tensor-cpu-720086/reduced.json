@@ -1,0 +1,29 @@
+{
+  "reproduced": true,
+  "config": "aot_eager",
+  "device": "cpu",
+  "kind": "value",
+  "gross": true,
+  "section": "grads",
+  "leaf": "float64",
+  "checks": 193,
+  "seconds": 127.4,
+  "lines": 42,
+  "difference": {
+    "path": "[2]['grads'][0]",
+    "kind": "value",
+    "severity": "gross",
+    "detail": "2 of 2 elements differ beyond the rounding of float64; at (0,) uncompiled 1.84562945, compiled 2.46083926, float64 1.84562945; error 0.615, allowed 1.06e-14",
+    "dtype": "float64",
+    "count": 2,
+    "total": 2,
+    "index": [
+      0
+    ],
+    "uncompiled": 1.845629446388599,
+    "compiled": 2.460839261851465,
+    "float64": 1.845629446388599,
+    "error": 0.615209815462866,
+    "allowed": 1.0553795868832334e-14
+  }
+}

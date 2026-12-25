@@ -1,0 +1,44 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "inductor",
+      "kind": "mismatch",
+      "severity": "precision",
+      "mismatches": [
+        {
+          "path": "[0]['out'][2]",
+          "kind": "value",
+          "severity": "precision",
+          "detail": "6 of 6 elements differ beyond the rounding of float32; at (0, 1, 2) uncompiled 0.53515625, compiled 0.533471823, float64 0.53515625; error 0.00168, allowed 1.02e-06",
+          "dtype": "float32",
+          "count": 6,
+          "total": 6,
+          "index": [
+            0,
+            1,
+            2
+          ],
+          "uncompiled": 0.53515625,
+          "compiled": 0.5334718227386475,
+          "float64": 0.53515625,
+          "error": 0.001684427261352539,
+          "allowed": 1.0207295417785645e-06
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 2.559,
+  "compiled": {
+    "aot_eager": {
+      "graphs": 2,
+      "graph_breaks": 1
+    },
+    "inductor": {
+      "graphs": 2,
+      "graph_breaks": 1
+    }
+  }
+}

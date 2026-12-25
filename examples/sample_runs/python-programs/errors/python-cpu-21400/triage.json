@@ -1,0 +1,26 @@
+{
+  "config": "eager",
+  "device": "cpu",
+  "kind": "error:TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py)",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": true,
+    "aot_eager": true,
+    "aot_eager_decomp_partition": true,
+    "inductor": true
+  },
+  "component": "Dynamo",
+  "inductor_cause": null,
+  "options_needed": null,
+  "other_device": {
+    "device": "cuda",
+    "mismatch": true,
+    "status": "error"
+  },
+  "builds": {},
+  "folder": "python-cpu-21400",
+  "duplicates": [
+    "errors/python-cpu-21570"
+  ],
+  "count": 2
+}

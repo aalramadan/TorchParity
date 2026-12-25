@@ -1,0 +1,40 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "inductor",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[1]['probe']['storage'][2]",
+          "kind": "type",
+          "severity": "gross",
+          "detail": "uncompiled NoneType None, compiled int 0",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 1.747,
+  "compiled": {
+    "aot_eager": {
+      "graphs": 1,
+      "graph_breaks": 0
+    },
+    "inductor": {
+      "graphs": 1,
+      "graph_breaks": 0
+    }
+  }
+}

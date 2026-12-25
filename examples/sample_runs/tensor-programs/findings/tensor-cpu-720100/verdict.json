@@ -1,0 +1,76 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "inductor",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[0]['out'][0]",
+          "kind": "nonfinite",
+          "severity": "gross",
+          "detail": "674 of 4097 elements differ in NaN or infinity; at (13,) uncompiled 0.396484375, compiled nan",
+          "dtype": "bfloat16",
+          "count": 674,
+          "total": 4097,
+          "index": [
+            13
+          ],
+          "uncompiled": 0.396484375,
+          "compiled": null,
+          "float64": 0.39622641509433965,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[1]['out'][0]",
+          "kind": "nonfinite",
+          "severity": "gross",
+          "detail": "674 of 4097 elements differ in NaN or infinity; at (13,) uncompiled 0.396484375, compiled nan",
+          "dtype": "bfloat16",
+          "count": 674,
+          "total": 4097,
+          "index": [
+            13
+          ],
+          "uncompiled": 0.396484375,
+          "compiled": null,
+          "float64": 0.39622641509433965,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[2]['out'][0]",
+          "kind": "nonfinite",
+          "severity": "gross",
+          "detail": "674 of 4097 elements differ in NaN or infinity; at (13,) uncompiled 0.396484375, compiled nan",
+          "dtype": "bfloat16",
+          "count": 674,
+          "total": 4097,
+          "index": [
+            13
+          ],
+          "uncompiled": 0.396484375,
+          "compiled": null,
+          "float64": 0.39622641509433965,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 20.749,
+  "compiled": {
+    "aot_eager": {
+      "graphs": 1,
+      "graph_breaks": 0
+    },
+    "inductor": {
+      "graphs": 1,
+      "graph_breaks": 0
+    }
+  }
+}

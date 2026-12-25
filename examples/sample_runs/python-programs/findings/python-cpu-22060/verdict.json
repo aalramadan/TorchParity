@@ -1,0 +1,141 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "eager",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[0][1][3]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled 'Point(x=-2, y=0, tags=[-9223372036854775808])', compiled 'Point(x=-2, y=0, tags=[])'",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[0][1][4]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled ('list', 45), compiled ('list', 25)",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[0][1][4][7]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled '-', compiled '0'",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[0][1][4][8]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled '0', compiled '2'",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[0][1][4][9]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled '0', compiled '='",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[0][1][4][10]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled '0', compiled '='",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[0][1][4][11]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled '2', compiled '='",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[0][1][4][12]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled '2', compiled 'P'",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.135,
+  "compiled": {
+    "eager": {
+      "graphs": 1,
+      "graph_breaks": 1
+    }
+  }
+}

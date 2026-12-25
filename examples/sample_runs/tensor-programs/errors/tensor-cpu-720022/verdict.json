@@ -1,0 +1,23 @@
+{
+  "status": "error",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "aot_eager",
+      "kind": "error",
+      "error": "BackendCompilerFailed: RuntimeError: one of the variables needed for gradient computation has been modified by an inplace operation: [torch.HalfTensor [1, 0, 4, 2]], which is output 0 of Div, is at version 1; expected version 0 instead. Hint: the backtrace further above shows the operation that failed to compute its gradient. The va... (at graph.py:1113)"
+    },
+    {
+      "config": "inductor",
+      "kind": "error",
+      "error": "BackendCompilerFailed: RuntimeError: one of the variables needed for gradient computation has been modified by an inplace operation: [torch.HalfTensor [1, 0, 4, 2]], which is output 0 of Div, is at version 1; expected version 0 instead. Hint: the backtrace further above shows the operation that failed to compute its gradient. The va... (at graph.py:1113)"
+    },
+    {
+      "config": "inductor-compiled-autograd",
+      "kind": "error",
+      "error": "BackendCompilerFailed: RuntimeError: one of the variables needed for gradient computation has been modified by an inplace operation: [torch.HalfTensor [1, 0, 4, 2]], which is output 0 of Div, is at version 1; expected version 0 instead. Hint: the backtrace further above shows the operation that failed to compute its gradient. The va... (at graph.py:1113)"
+    }
+  ],
+  "eager_error": null,
+  "seconds": 1.391
+}

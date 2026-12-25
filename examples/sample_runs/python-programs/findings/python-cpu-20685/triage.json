@@ -1,0 +1,24 @@
+{
+  "config": "eager",
+  "device": "cpu",
+  "kind": "python",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": true,
+    "aot_eager": true,
+    "aot_eager_decomp_partition": true,
+    "inductor": true
+  },
+  "component": "Dynamo",
+  "inductor_cause": null,
+  "options_needed": null,
+  "other_device": {
+    "device": "cuda",
+    "mismatch": true,
+    "status": "mismatch"
+  },
+  "builds": {},
+  "folder": "python-cpu-20685",
+  "duplicates": [],
+  "count": 1
+}

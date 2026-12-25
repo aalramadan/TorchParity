@@ -1,0 +1,22 @@
+{
+  "reproduced": true,
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "error:RuntimeError: expected int arg (at kernels.py)",
+  "gross": true,
+  "section": "RuntimeError",
+  "leaf": "",
+  "checks": 312,
+  "seconds": 60.1,
+  "lines": 27,
+  "difference": {
+    "config": "inductor",
+    "kind": "error",
+    "error": "RuntimeError: expected int arg (at czejsqwtj5jxhfyooi7nwk5vtgqy3fqhqovvxi4cd4iwsqhpk6yb.py:63)"
+  },
+  "cause": {
+    "type": "RuntimeError",
+    "message": "expected int arg",
+    "where": "czejsqwtj5jxhfyooi7nwk5vtgqy3fqhqovvxi4cd4iwsqhpk6yb.py:call"
+  }
+}

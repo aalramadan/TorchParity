@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from test_gui_server import IREE, NIGHTLY, VALUE_FINDING
@@ -6,6 +7,8 @@ from test_gui_server import IREE, NIGHTLY, VALUE_FINDING
 from torchparity.cli import main
 from torchparity.gui.server import STATIC
 from torchparity.gui.static_export import STATIC_MARK, export_pages
+
+SAMPLE_RUNS = sorted((Path(__file__).parent.parent / "examples" / "sample_runs").iterdir())
 
 
 @pytest.fixture(scope="module")
@@ -60,3 +63,16 @@ def test_gui_export_writes_the_pages_and_names_a_static_server(tmp_path, capsys)
     assert main(["gui", "--export", str(tmp_path / "site"), str(IREE)]) == 0
     assert (tmp_path / "site" / "data" / "runs.json").is_file()
     assert "python -m http.server --directory" in capsys.readouterr().out
+
+
+def test_the_sample_runs_of_the_demo_export_with_each_group_and_its_reduced_program(tmp_path):
+    export_pages(SAMPLE_RUNS, tmp_path / "site")
+    data = tmp_path / "site" / "data"
+    runs = json.loads((data / "runs.json").read_text())["runs"]
+    assert [run["id"] for run in runs] == ["python-programs", "tensor-programs"]
+    for run in runs:
+        groups = json.loads((data / "groups" / f"{run['id']}.json").read_text())["groups"]
+        assert len(groups) >= 8
+        for group in groups:
+            finding = json.loads((data / "finding" / run["id"] / f"{group['folders'][0]}.json").read_text())
+            assert finding["reduced"].count("\n") < finding["program"].count("\n")

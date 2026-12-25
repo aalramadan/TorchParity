@@ -1,0 +1,27 @@
+{
+  "reproduced": true,
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "value",
+  "gross": true,
+  "section": "[6]",
+  "leaf": "float32",
+  "checks": 455,
+  "seconds": 72.6,
+  "lines": 17,
+  "difference": {
+    "path": "[1][0]",
+    "kind": "value",
+    "severity": "gross",
+    "detail": "1 of 1 elements differ beyond the rounding of float32; at () uncompiled 9.22337204e+18, compiled -9.22337204e+18, float64 9.22337204e+18; error 1.84e+19, allowed 1.76e+13",
+    "dtype": "float32",
+    "count": 1,
+    "total": 1,
+    "index": [],
+    "uncompiled": 9.223372036854776e+18,
+    "compiled": -9.223372036854776e+18,
+    "float64": 9.223372036854776e+18,
+    "error": 1.8446744073709552e+19,
+    "allowed": 17592186044416.0
+  }
+}

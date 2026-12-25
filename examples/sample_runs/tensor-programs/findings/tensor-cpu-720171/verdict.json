@@ -1,0 +1,71 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "inductor-dynamic",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[0]['out'][2]",
+          "kind": "nonfinite",
+          "severity": "gross",
+          "detail": "24 of 32 elements differ in NaN or infinity; at (0, 0, 0, 0, 0) uncompiled 0.0, compiled nan",
+          "dtype": "float32",
+          "count": 24,
+          "total": 32,
+          "index": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "uncompiled": 0.0,
+          "compiled": null,
+          "float64": 1.0,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[0]['out'][3]",
+          "kind": "nonfinite",
+          "severity": "gross",
+          "detail": "12 of 16 elements differ in NaN or infinity; at (0, 0, 0, 0, 0) uncompiled 0.0, compiled nan",
+          "dtype": "float32",
+          "count": 12,
+          "total": 16,
+          "index": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "uncompiled": 0.0,
+          "compiled": null,
+          "float64": 1.0,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 9.056,
+  "compiled": {
+    "aot_eager": {
+      "graphs": 2,
+      "graph_breaks": 1
+    },
+    "inductor": {
+      "graphs": 2,
+      "graph_breaks": 1
+    },
+    "inductor-dynamic": {
+      "graphs": 2,
+      "graph_breaks": 1
+    }
+  }
+}

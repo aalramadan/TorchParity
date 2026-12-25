@@ -1,0 +1,22 @@
+{
+  "reproduced": true,
+  "config": "eager",
+  "device": "cpu",
+  "kind": "error:AttributeError: 'SubBox' object has no attribute 'value' (at program.py)",
+  "gross": true,
+  "section": "AttributeError",
+  "leaf": "",
+  "checks": 314,
+  "seconds": 21.2,
+  "lines": 30,
+  "difference": {
+    "config": "eager",
+    "kind": "error",
+    "error": "AttributeError: 'SubBox' object has no attribute 'value' (at torchparity_program_2.py:7)"
+  },
+  "cause": {
+    "type": "AttributeError",
+    "message": "'SubBox' object has no attribute 'value'",
+    "where": "torchparity_program_3.py:__hash__"
+  }
+}

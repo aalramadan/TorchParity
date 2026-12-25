@@ -1,0 +1,51 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "eager",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[0][1][3]",
+          "kind": "python",
+          "severity": "gross",
+          "detail": "uncompiled ('list', 1), compiled ('list', 0)",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        },
+        {
+          "path": "[0][1][3][0]",
+          "kind": "structure",
+          "severity": "gross",
+          "detail": "uncompiled has [0][1][3][0] (14), compiled has [0][1][4] (('MySet', ('7',)))",
+          "dtype": null,
+          "count": null,
+          "total": null,
+          "index": null,
+          "uncompiled": null,
+          "compiled": null,
+          "float64": null,
+          "error": null,
+          "allowed": null
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.086,
+  "compiled": {
+    "eager": {
+      "graphs": 0,
+      "graph_breaks": 0
+    }
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "inductor",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[6][0]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "1 of 1 elements differ beyond the rounding of float32; at () uncompiled 9.22337204e+18, compiled -9.22337204e+18, float64 9.22337204e+18; error 1.84e+19, allowed 1.76e+13",
+          "dtype": "float32",
+          "count": 1,
+          "total": 1,
+          "index": [],
+          "uncompiled": 9.223372036854776e+18,
+          "compiled": -9.223372036854776e+18,
+          "float64": 9.223372036854776e+18,
+          "error": 1.8446744073709552e+19,
+          "allowed": 17592186044416.0
+        },
+        {
+          "path": "[9][0]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "1 of 1 elements differ beyond the rounding of float32; at () uncompiled 9.22337204e+18, compiled -9.22337204e+18, float64 9.22337204e+18; error 1.84e+19, allowed 1.76e+13",
+          "dtype": "float32",
+          "count": 1,
+          "total": 1,
+          "index": [],
+          "uncompiled": 9.223372036854776e+18,
+          "compiled": -9.223372036854776e+18,
+          "float64": 9.223372036854776e+18,
+          "error": 1.8446744073709552e+19,
+          "allowed": 17592186044416.0
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 3.769,
+  "compiled": {
+    "eager": {
+      "graphs": 4,
+      "graph_breaks": 0
+    },
+    "inductor": {
+      "graphs": 4,
+      "graph_breaks": 0
+    }
+  }
+}

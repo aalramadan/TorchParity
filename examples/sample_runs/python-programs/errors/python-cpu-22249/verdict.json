@@ -1,0 +1,13 @@
+{
+  "status": "error",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "eager",
+      "kind": "error",
+      "error": "AttributeError: 'SubBox' object has no attribute 'value' (at torchparity_program_2962.py:51)"
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.222
+}

@@ -1,0 +1,170 @@
+{
+  "status": "mismatch",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "aot_eager",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[4]['grads'][0]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "23 of 27 elements differ beyond the rounding of bfloat16; at (1, 3) uncompiled -189, compiled -290, float64 -188.930959; error 101, allowed 22.6",
+          "dtype": "bfloat16",
+          "count": 23,
+          "total": 27,
+          "index": [
+            1,
+            3
+          ],
+          "uncompiled": -189.0,
+          "compiled": -290.0,
+          "float64": -188.9309585427289,
+          "error": 101.06904145727111,
+          "allowed": 22.594038298765103
+        },
+        {
+          "path": "[4]['grads'][1]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "3 of 3 elements differ beyond the rounding of bfloat16; at (0,) uncompiled 107, compiled 166, float64 107.049015; error 59, allowed 13.2",
+          "dtype": "bfloat16",
+          "count": 3,
+          "total": 3,
+          "index": [
+            0
+          ],
+          "uncompiled": 107.0,
+          "compiled": 166.0,
+          "float64": 107.04901529710997,
+          "error": 58.950984702890025,
+          "allowed": 13.179145912062898
+        },
+        {
+          "path": "[4]['grads'][2]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "4 of 5 elements differ beyond the rounding of bfloat16; at (0,) uncompiled -27.875, compiled -41.75, float64 -27.7545114; error 14, allowed 4.12",
+          "dtype": "bfloat16",
+          "count": 4,
+          "total": 5,
+          "index": [
+            0
+          ],
+          "uncompiled": -27.875,
+          "compiled": -41.75,
+          "float64": -27.754511371863007,
+          "error": 13.995488628136993,
+          "allowed": 4.120064078663362
+        },
+        {
+          "path": "[4]['grads'][3]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "4 of 5 elements differ beyond the rounding of bfloat16; at (3,) uncompiled -40.5, compiled -60.75, float64 -40.5582275; error 20.2, allowed 4.53",
+          "dtype": "bfloat16",
+          "count": 4,
+          "total": 5,
+          "index": [
+            3
+          ],
+          "uncompiled": -40.5,
+          "compiled": -60.75,
+          "float64": -40.5582275390625,
+          "error": 20.1917724609375,
+          "allowed": 4.52735710144043
+        }
+      ]
+    },
+    {
+      "config": "inductor",
+      "kind": "mismatch",
+      "severity": "gross",
+      "mismatches": [
+        {
+          "path": "[4]['grads'][0]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "24 of 27 elements differ beyond the rounding of bfloat16; at (1, 3) uncompiled -189, compiled -290, float64 -188.930959; error 101, allowed 22.6",
+          "dtype": "bfloat16",
+          "count": 24,
+          "total": 27,
+          "index": [
+            1,
+            3
+          ],
+          "uncompiled": -189.0,
+          "compiled": -290.0,
+          "float64": -188.9309585427289,
+          "error": 101.06904145727111,
+          "allowed": 22.594038298765103
+        },
+        {
+          "path": "[4]['grads'][1]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "3 of 3 elements differ beyond the rounding of bfloat16; at (0,) uncompiled 107, compiled 166, float64 107.049015; error 59, allowed 13.2",
+          "dtype": "bfloat16",
+          "count": 3,
+          "total": 3,
+          "index": [
+            0
+          ],
+          "uncompiled": 107.0,
+          "compiled": 166.0,
+          "float64": 107.04901529710997,
+          "error": 58.950984702890025,
+          "allowed": 13.179145912062898
+        },
+        {
+          "path": "[4]['grads'][2]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "4 of 5 elements differ beyond the rounding of bfloat16; at (0,) uncompiled -27.875, compiled -41.75, float64 -27.7545114; error 14, allowed 4.12",
+          "dtype": "bfloat16",
+          "count": 4,
+          "total": 5,
+          "index": [
+            0
+          ],
+          "uncompiled": -27.875,
+          "compiled": -41.75,
+          "float64": -27.754511371863007,
+          "error": 13.995488628136993,
+          "allowed": 4.120064078663362
+        },
+        {
+          "path": "[4]['grads'][3]",
+          "kind": "value",
+          "severity": "gross",
+          "detail": "3 of 5 elements differ beyond the rounding of bfloat16; at (3,) uncompiled -40.5, compiled -60.75, float64 -40.5582275; error 20.2, allowed 4.53",
+          "dtype": "bfloat16",
+          "count": 3,
+          "total": 5,
+          "index": [
+            3
+          ],
+          "uncompiled": -40.5,
+          "compiled": -60.75,
+          "float64": -40.5582275390625,
+          "error": 20.1917724609375,
+          "allowed": 4.52735710144043
+        }
+      ]
+    }
+  ],
+  "eager_error": null,
+  "seconds": 10.2,
+  "compiled": {
+    "aot_eager": {
+      "graphs": 1,
+      "graph_breaks": 0
+    },
+    "inductor": {
+      "graphs": 1,
+      "graph_breaks": 0
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "status": "error",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "eager",
+      "kind": "error",
+      "error": "TorchRuntimeError: RuntimeError when making fake tensor call (at utils.py:4573)"
+    }
+  ],
+  "eager_error": null,
+  "seconds": 0.086
+}

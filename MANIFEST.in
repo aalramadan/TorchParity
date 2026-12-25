@@ -1,4 +1,4 @@
 include LICENSE
 recursive-include .github *.yml
-recursive-include examples *.py
+recursive-include examples *.py *.json *.jsonl *.md
 recursive-include tests *.py *.json *.jsonl *.md

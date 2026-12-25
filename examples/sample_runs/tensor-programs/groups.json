@@ -1,0 +1,147 @@
+[
+  {
+    "stage": "AOTAutograd",
+    "kind": "value grads",
+    "cause": "add_",
+    "config": "aot_eager",
+    "count": 2,
+    "folders": [
+      "findings/tensor-cpu-720086",
+      "findings/tensor-cpu-720172"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "type probe",
+    "cause": "cumsum",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "findings/tensor-cpu-720047"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "type probe",
+    "cause": "Add",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "findings/tensor-cpu-720071"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "nonfinite out",
+    "cause": "addcmul",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "findings/tensor-cpu-720100"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "nonfinite out",
+    "cause": "Div",
+    "config": "inductor-dynamic",
+    "count": 1,
+    "folders": [
+      "findings/tensor-cpu-720171"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "signed-zero grads",
+    "cause": "einsum",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "findings/tensor-cpu-720007"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "signed-zero grads",
+    "cause": "take, einsum, vector_norm, scatter_reduce, isclose, cosine_similarity, detach",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "findings/tensor-cpu-720040"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "signed-zero out",
+    "cause": "Add",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "findings/tensor-cpu-720065"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "signed-zero out",
+    "cause": "layer_norm",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "findings/tensor-cpu-720190"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "AOTAutograd",
+    "kind": "error",
+    "cause": "RuntimeError: one of the variables needed for gradient computation has been modified by an inplace operation: [torch.HalfTensor [N, N, N, N]], which is output N of Div, is at (in graph.py:_engine_run_backward)",
+    "config": "aot_eager",
+    "count": 1,
+    "folders": [
+      "errors/tensor-cpu-720022"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "AOTAutograd",
+    "kind": "error",
+    "cause": "RuntimeError: one of the variables needed for gradient computation has been modified by an inplace operation: [torch.FloatTensor [N, N, N]], which is output N of torch::autog (in graph.py:_engine_run_backward)",
+    "config": "aot_eager",
+    "count": 1,
+    "folders": [
+      "errors/tensor-cpu-720138"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "value out",
+    "cause": "to",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "findings/tensor-cpu-720023"
+    ],
+    "bug": "bf16-round-trip",
+    "title": "Inductor drops an explicit float32 to bfloat16 to float32 round trip"
+  }
+]

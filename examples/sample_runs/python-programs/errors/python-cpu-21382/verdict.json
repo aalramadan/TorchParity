@@ -1,0 +1,19 @@
+{
+  "status": "error",
+  "device": "cpu",
+  "findings": [
+    {
+      "config": "inductor",
+      "kind": "error",
+      "error": "RuntimeError: expected int arg (at cqog4qjuuhlevlkqphoctivinbajmu764s543c67ngvvx7yh7aw7.py:73)"
+    }
+  ],
+  "eager_error": null,
+  "seconds": 2.543,
+  "compiled": {
+    "eager": {
+      "graphs": 5,
+      "graph_breaks": 3
+    }
+  }
+}

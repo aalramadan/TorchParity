@@ -1,0 +1,30 @@
+{
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "error:RuntimeError: expected int arg (at kernels.py)",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": false,
+    "aot_eager": false,
+    "aot_eager_decomp_partition": false,
+    "inductor": true
+  },
+  "component": "Inductor",
+  "inductor_cause": {
+    "subsystem": "lowerings",
+    "number": 2,
+    "text": "scalar_tensor",
+    "option": null,
+    "unsettled": null
+  },
+  "options_needed": null,
+  "other_device": {
+    "device": "cuda",
+    "mismatch": true,
+    "status": "error"
+  },
+  "builds": {},
+  "folder": "python-cpu-21382",
+  "duplicates": [],
+  "count": 1
+}

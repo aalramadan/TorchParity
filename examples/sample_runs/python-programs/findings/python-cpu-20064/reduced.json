@@ -1,0 +1,27 @@
+{
+  "reproduced": true,
+  "config": "eager",
+  "device": "cpu",
+  "kind": "python",
+  "gross": true,
+  "section": "[3]",
+  "leaf": "str/str",
+  "checks": 533,
+  "seconds": 51.3,
+  "lines": 28,
+  "difference": {
+    "path": "[1][1][0]",
+    "kind": "python",
+    "severity": "gross",
+    "detail": "uncompiled 'Box(17)', compiled 'Box(8)'",
+    "dtype": null,
+    "count": null,
+    "total": null,
+    "index": null,
+    "uncompiled": null,
+    "compiled": null,
+    "float64": null,
+    "error": null,
+    "allowed": null
+  }
+}

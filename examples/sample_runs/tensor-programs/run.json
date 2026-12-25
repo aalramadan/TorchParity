@@ -1,0 +1,60 @@
+{
+  "preflight": {
+    "key": {
+      "build": {
+        "torch": "2.16.0+cu132",
+        "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+        "path": "/usr/lib/python3.14/site-packages/torch",
+        "python": "3.14.11"
+      },
+      "environment": {
+        "CPATH": "/usr/include/python3.14",
+        "C_INCLUDE_PATH": null,
+        "CPLUS_INCLUDE_PATH": null,
+        "CUDA_HOME": null,
+        "CUDA_PATH": null,
+        "HALIDE_LIB": "/usr/lib/python3.14/site-packages/halide/lib64",
+        "CC": null,
+        "CXX": null,
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "TORCHPARITY_TPU_TOPOLOGY": null
+      }
+    },
+    "passed": [
+      "cpu:inductor",
+      "cpu:inductor-cpp-wrapper"
+    ]
+  },
+  "found_bugs": {
+    "build": {
+      "torch": "2.16.0+cu132",
+      "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+      "path": "/usr/lib/python3.14/site-packages/torch",
+      "python": "3.14.11"
+    },
+    "states": {
+      "as-strided-offset": "present"
+    }
+  },
+  "family": "tensor",
+  "build": {
+    "torch": "2.16.0+cu132",
+    "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+    "path": "/usr/lib/python3.14/site-packages/torch",
+    "python": "3.14.11"
+  },
+  "campaigns": [
+    {
+      "first_seed": 720000,
+      "build": {
+        "torch": "2.16.0+cu132",
+        "git": "3136e671b6655d0fc6b0ac390914ce030fdb473c",
+        "path": "/usr/lib/python3.14/site-packages/torch",
+        "python": "3.14.11"
+      },
+      "templates_of_found_bugs": [],
+      "started": "2026-12-25 06:33:27"
+    }
+  ],
+  "rechecked": []
+}

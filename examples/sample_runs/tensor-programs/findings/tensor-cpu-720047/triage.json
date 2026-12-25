@@ -1,0 +1,30 @@
+{
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "type",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": false,
+    "aot_eager": false,
+    "aot_eager_decomp_partition": false,
+    "inductor": true
+  },
+  "component": "Inductor",
+  "inductor_cause": {
+    "subsystem": "joint_graph_passes",
+    "number": 1,
+    "text": "constant_fold_uniform_value",
+    "option": null,
+    "unsettled": null
+  },
+  "options_needed": null,
+  "other_device": {
+    "device": "cuda",
+    "mismatch": true,
+    "status": "mismatch"
+  },
+  "builds": {},
+  "folder": "tensor-cpu-720047",
+  "duplicates": [],
+  "count": 1
+}

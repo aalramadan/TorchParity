@@ -1,0 +1,27 @@
+{
+  "reproduced": true,
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "type",
+  "gross": true,
+  "section": "probe",
+  "leaf": "NoneType/int",
+  "checks": 62,
+  "seconds": 18.1,
+  "lines": 12,
+  "difference": {
+    "path": "[2]['probe']['storage'][1]",
+    "kind": "type",
+    "severity": "gross",
+    "detail": "uncompiled NoneType None, compiled int 0",
+    "dtype": null,
+    "count": null,
+    "total": null,
+    "index": null,
+    "uncompiled": null,
+    "compiled": null,
+    "float64": null,
+    "error": null,
+    "allowed": null
+  }
+}

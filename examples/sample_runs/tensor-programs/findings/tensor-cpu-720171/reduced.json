@@ -1,0 +1,33 @@
+{
+  "reproduced": true,
+  "config": "inductor-dynamic",
+  "device": "cpu",
+  "kind": "nonfinite",
+  "gross": true,
+  "section": "out",
+  "leaf": "float32",
+  "checks": 70,
+  "seconds": 22.4,
+  "lines": 11,
+  "difference": {
+    "path": "[0]['out'][0]",
+    "kind": "nonfinite",
+    "severity": "gross",
+    "detail": "12 of 16 elements differ in NaN or infinity; at (0, 0, 0, 0, 0) uncompiled -0.0, compiled nan",
+    "dtype": "float32",
+    "count": 12,
+    "total": 16,
+    "index": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "uncompiled": -0.0,
+    "compiled": null,
+    "float64": -1.0,
+    "error": null,
+    "allowed": null
+  }
+}

@@ -70,8 +70,8 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 120
 target-version = "py311"
-# The run folders of the interface tests hold generated programs as fuzz saved them.
-extend-exclude = ["tests/data"]
+# The run folders of the interface tests and of the demo hold generated programs as fuzz saved them.
+extend-exclude = ["tests/data", "examples/sample_runs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "D101", "D102", "D103"]

@@ -1,0 +1,30 @@
+{
+  "reproduced": true,
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "nonfinite",
+  "gross": true,
+  "section": "out",
+  "leaf": "bfloat16",
+  "checks": 45,
+  "seconds": 241.1,
+  "lines": 18,
+  "difference": {
+    "path": "[0]['out'][0]",
+    "kind": "nonfinite",
+    "severity": "gross",
+    "detail": "1647 of 4097 elements differ in NaN or infinity; at (4,) uncompiled -0.7265625, compiled nan",
+    "dtype": "bfloat16",
+    "count": 1647,
+    "total": 4097,
+    "index": [
+      4
+    ],
+    "uncompiled": -0.7265625,
+    "compiled": null,
+    "float64": -0.7253218884120172,
+    "error": null,
+    "allowed": null
+  },
+  "stopped_at_limit": true
+}

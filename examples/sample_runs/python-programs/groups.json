@@ -1,0 +1,99 @@
+[
+  {
+    "stage": "Dynamo",
+    "kind": "error",
+    "cause": "RuntimeError: Expected cond to be True, but got False. (Could this error message be improved? If so, please report an enhancement request to PyTorch.) (in __init__.py:_check_with)",
+    "config": "eager",
+    "count": 2,
+    "folders": [
+      "errors/python-cpu-21400",
+      "errors/python-cpu-21570"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Dynamo",
+    "kind": "python",
+    "cause": "f-string",
+    "config": "eager",
+    "count": 1,
+    "folders": [
+      "findings/python-cpu-20064"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Dynamo",
+    "kind": "python",
+    "cause": "ListComp",
+    "config": "eager",
+    "count": 1,
+    "folders": [
+      "findings/python-cpu-20685"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "value",
+    "cause": "Add",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "findings/python-cpu-22217"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Inductor",
+    "kind": "error",
+    "cause": "RuntimeError: expected int arg (in czejsqwtj5jxhfyooi7nwk5vtgqy3fqhqovvxi4cd4iwsqhpk6yb.py:call)",
+    "config": "inductor",
+    "count": 1,
+    "folders": [
+      "errors/python-cpu-21382"
+    ],
+    "bug": null,
+    "title": null
+  },
+  {
+    "stage": "Dynamo",
+    "kind": "python",
+    "cause": "f-string",
+    "config": "eager",
+    "count": 1,
+    "folders": [
+      "findings/python-cpu-21974"
+    ],
+    "bug": "set-order",
+    "title": "Iterating over a set follows insertion order where CPython follows hash order"
+  },
+  {
+    "stage": "Dynamo",
+    "kind": "python",
+    "cause": "sorted",
+    "config": "eager",
+    "count": 1,
+    "folders": [
+      "findings/python-cpu-22060"
+    ],
+    "bug": "fstring-stale",
+    "title": "An f-string of a list shows its contents from before a pop on the second call"
+  },
+  {
+    "stage": "Dynamo",
+    "kind": "error",
+    "cause": "AttributeError: '<name>' object has no attribute '<name>' (in program:__hash__)",
+    "config": "eager",
+    "count": 1,
+    "folders": [
+      "errors/python-cpu-22249"
+    ],
+    "bug": "set-of-new-objects",
+    "title": "A set of objects made inside fn calls __hash__ before their attributes exist"
+  }
+]

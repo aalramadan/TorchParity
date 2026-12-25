@@ -1,0 +1,30 @@
+{
+  "config": "inductor",
+  "device": "cpu",
+  "kind": "nonfinite",
+  "reproduced": "3 of 3",
+  "backends": {
+    "eager": false,
+    "aot_eager": false,
+    "aot_eager_decomp_partition": false,
+    "inductor": true
+  },
+  "component": "Inductor",
+  "inductor_cause": {
+    "subsystem": "lowerings",
+    "number": 3,
+    "text": "addcmul",
+    "option": null,
+    "unsettled": null
+  },
+  "options_needed": null,
+  "other_device": {
+    "device": "cuda",
+    "mismatch": false,
+    "status": "mismatch"
+  },
+  "builds": {},
+  "folder": "tensor-cpu-720100",
+  "duplicates": [],
+  "count": 1
+}
